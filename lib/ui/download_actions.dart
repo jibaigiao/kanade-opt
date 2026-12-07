@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../data/data_ext.dart';
 import '../download/download_controller.dart';
 import '../l10n/l10n_ext.dart';
+import '../library/library_controller.dart';
 import '../src/rust/api/music.dart' as api;
 import '../src/rust/api/types.dart';
 import 'kanade_dialog.dart';
@@ -34,6 +36,12 @@ Future<void> downloadSong(BuildContext context, Song song) =>
 /// 加入了下载返回 true。
 Future<bool> downloadSongs(BuildContext context, List<Song> songs) async {
   final l = AppLocalizations.of(context);
+  final online = songs.where((s) => !isLocalSong(s)).toList();
+  if (online.isEmpty) {
+    if (songs.isNotEmpty) showToast(context, l.localAlreadyOnDevice);
+    return false;
+  }
+  songs = online;
   final downloads = context.read<DownloadController>();
   final single = songs.length == 1 ? songs.first : null;
   final q = await showKanadeSheet<Quality>(
@@ -131,19 +139,30 @@ Future<void> showDownloadActions(
 Future<void> confirmDeleteDownload(BuildContext context, Song song) async {
   final l = AppLocalizations.of(context);
   final downloads = context.read<DownloadController>();
+  final local = isLocalSong(song);
   final done = downloads.item(song.mid)?.state == DownloadState.done;
   final ok = await showKanadeDialog<bool>(
     context,
     builder: (context) => KanadeDialog(
       icon: done ? Icons.delete_outline_rounded : Icons.close_rounded,
       danger: true,
-      title: done ? l.deleteDownload : l.cancelDownload,
-      message: done
+      title: local
+          ? l.removeLocalSong
+          : done
+          ? l.deleteDownload
+          : l.cancelDownload,
+      message: local
+          ? l.removeLocalSongConfirm(song.name)
+          : done
           ? l.deleteDownloadConfirm(song.name)
           : l.cancelDownloadConfirm(song.name),
       actions: [
         KanadeDialogAction(
-          label: done ? l.delete : l.cancelDownload,
+          label: local
+              ? l.removeAction
+              : done
+              ? l.delete
+              : l.cancelDownload,
           primary: true,
           danger: true,
           onPressed: () => Navigator.of(context).pop(true),
@@ -157,6 +176,9 @@ Future<void> confirmDeleteDownload(BuildContext context, Song song) async {
   );
   if (ok != true) return;
   await downloads.remove(song.mid);
+  if (local && context.mounted) {
+    context.read<LibraryController?>()?.removeLocalMid(song.mid);
+  }
   if (done && context.mounted) {
     showToast(context, l.downloadDeleted, kind: ToastKind.success);
   }

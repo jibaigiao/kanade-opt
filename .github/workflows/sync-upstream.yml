@@ -1,0 +1,99 @@
+name: Sync Upstream & Auto-Optimize
+
+# 每 6 小时自动检测上游 LuckyLxi/kanade 更新，自动将优化补丁变基到最新上游代码；
+# 若上游发布了新的 v* 版本（或手动勾选 force_release），自动编译发布优化版 APK / Windows 安装包并更新 App 内更新清单
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "即使当前版本已发布过，也重新编译并刷新 Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.sync.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Rebase optimizations onto latest upstream
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REPO: "LuckyLxi/kanade"
+          FORCE_RELEASE: ${{ inputs.force_release || 'false' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch upstream main --tags --force
+
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          if ! git merge-base --is-ancestor upstream/main HEAD; then
+            BASE=$(git merge-base HEAD upstream/main)
+            echo "Detected new upstream commits ($BASE..$UPSTREAM_SHA), rebasing optimization commits..."
+            if ! git rebase --onto upstream/main "$BASE" HEAD; then
+              CONFLICTS=$(git diff --name-only --diff-filter=U | tr '\n' ' ')
+              git rebase --abort || true
+              echo "::error::Rebase onto upstream/main ($UPSTREAM_SHA) conflicted in: $CONFLICTS"
+              EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "[Upstream Sync] in:title" --json number --jq '.[0].number // empty')
+              BODY="自动同步上游 \`${UPSTREAM_REPO}@${UPSTREAM_SHA}\` 时在以下文件发生变基冲突，需要人工合并一次：\n\n\`${CONFLICTS}\`\n\nWorkflow Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+              if [ -n "$EXISTING" ]; then
+                gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$BODY"
+              else
+                gh issue create --repo "$GITHUB_REPOSITORY" --title "[Upstream Sync] 变基冲突 (${UPSTREAM_SHA})" --body "$BODY"
+              fi
+              exit 1
+            fi
+            git push origin HEAD:main --force-with-lease
+          else
+            echo "main already includes latest upstream/main ($UPSTREAM_SHA)."
+          fi
+
+          LATEST_TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name // empty' || true)
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n1)
+          fi
+          echo "Latest upstream tag: ${LATEST_TAG:-none}"
+
+          if [ -z "$LATEST_TAG" ]; then
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          HAS_RELEASE="false"
+          if gh release view "$LATEST_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            HAS_RELEASE="true"
+          fi
+
+          if [ "$HAS_RELEASE" = "false" ] || [ "$FORCE_RELEASE" = "true" ]; then
+            echo "Preparing optimized release for $LATEST_TAG..."
+            git tag -f "$LATEST_TAG" HEAD
+            git push origin "refs/tags/${LATEST_TAG}" --force
+            echo "release_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release $LATEST_TAG already published."
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    needs: sync
+    if: needs.sync.outputs.release_tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.sync.outputs.release_tag }}
+    secrets: inherit

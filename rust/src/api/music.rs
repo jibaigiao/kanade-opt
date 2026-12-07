@@ -237,6 +237,11 @@ pub async fn restore_downloads() -> Result<u32, ApiError> {
     download::restore().await.map_err(api_error)
 }
 
+/// 手动导入选中的本地音频文件或文件夹扫描结果（每项 `file\tname\tsize\talias`），返回新增首数。
+pub async fn import_local_songs(entries: Vec<String>) -> Result<u32, ApiError> {
+    download::import_entries(entries).await.map_err(api_error)
+}
+
 /// 下载进度和状态变化。
 pub fn watch_downloads(sink: StreamSink<DownloadEvent>) {
     download::downloader().watch(sink)

@@ -1751,4 +1751,120 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get floatingLyricsUnlock => 'Unlock floating lyrics';
+
+  @override
+  String get glassQuality => 'Liquid glass quality';
+
+  @override
+  String get glassQualityHigh => 'High quality';
+
+  @override
+  String get glassQualityLight => 'Lightweight lens';
+
+  @override
+  String get glassQualityMinimal => 'Minimal frost';
+
+  @override
+  String get glassQualityHighHint => 'Full lens refraction and liquid blending';
+
+  @override
+  String get glassQualityLightHint =>
+      'Lightweight lens shader with smooth transitions';
+
+  @override
+  String get glassQualityMinimalHint =>
+      'Pure frosted blur with zero custom shader cost';
+
+  @override
+  String get localSongs => 'Local songs';
+
+  @override
+  String get localSongsEmpty => 'No local songs imported yet';
+
+  @override
+  String get importAction => 'Import';
+
+  @override
+  String get importLocalSongs => 'Import local songs';
+
+  @override
+  String get importLocalHint =>
+      'Import audio files and matching LRC lyrics from this device';
+
+  @override
+  String get importLocalFiles => 'Choose audio files';
+
+  @override
+  String get importLocalFilesHint =>
+      'Supports FLAC, MP3, M4A, OGG, WAV and matching .lrc files';
+
+  @override
+  String get importLocalFolder => 'Scan folder';
+
+  @override
+  String get importLocalFolderHint =>
+      'Batch import all local audio files inside a folder';
+
+  @override
+  String importLocalDone(int count) {
+    return 'Imported $count local songs';
+  }
+
+  @override
+  String get importLocalNone => 'No new local songs found';
+
+  @override
+  String get removeLocalSong => 'Remove local song';
+
+  @override
+  String get removeAction => 'Remove';
+
+  @override
+  String removeLocalSongConfirm(String name) {
+    return 'Remove \"$name\" from Kanade? The original audio file on your device will not be deleted.';
+  }
+
+  @override
+  String get importAlsoLike => 'Also add to Liked Songs';
+
+  @override
+  String get importAlsoLikeHint =>
+      'Add imported songs directly to the top of Liked Songs';
+
+  @override
+  String importLocalLikedDone(int count) {
+    return 'Imported $count songs into Liked Songs';
+  }
+
+  @override
+  String get importToLikedTooltip => 'Import local songs into Liked Songs';
+
+  @override
+  String get localOnlyLikedPlaylist =>
+      'Local songs can only be added to Liked Songs';
+
+  @override
+  String get localAlreadyOnDevice => 'Local songs are already on this device';
+
+  @override
+  String get likeAllLocal => 'Like all';
+
+  @override
+  String get allInLiked => 'All liked';
+
+  @override
+  String addedLocalToLiked(int count) {
+    return 'Added $count local songs to Liked Songs';
+  }
+
+  @override
+  String get pickImportedLocalSongs => 'Choose from imported local songs';
+
+  @override
+  String pickImportedLocalSongsHint(int count) {
+    return '$count imported local songs not yet in Liked Songs';
+  }
+
+  @override
+  String get likedSongsEmpty => 'No liked songs yet';
 }

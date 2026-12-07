@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'dart:ui' show lerpDouble;
 
 import 'package:material_ui/material_ui.dart';
@@ -35,6 +36,9 @@ class PlayerBarAnchor {
   /// 变形开头（进度不到 [PlayerMorph.glassUntil]）时是正在驱动它的那个变形：
   /// 这段的玻璃就是播放条自己那块跟着长大（见 [PlayerBarGrowth]），其余时候为 null。
   final growing = ValueNotifier<PlayerMorph?>(null);
+
+  /// 播放页正在展开或收起的整个转场途中（0 < progress < 1）为 true，供底下首页冻结成快照省掉逐帧重绘。
+  final transitioning = ValueNotifier(false);
 
   /// 按下时播放条以中心放大的倍数。变形从放大后的样子长出去，玻璃和转场层才对得上。
   final pressScale = ValueNotifier(1.0);
@@ -101,19 +105,36 @@ mixin PlayerMorph {
   static double radiusAt(double barShortestSide, double t) =>
       lerpDouble(barShortestSide / 2, 38, t)!;
 
-  /// 进度变化时调用：开头这段让播放条的玻璃跟着长。
+  PlayerMorph? _transitionOwner;
+
+  /// 进度变化时调用：开头这段让播放条的玻璃跟着长，并标记转场进行中。
   void syncGrowing() {
     final a = anchor;
     if (a == null) return;
-    if (progress < glassUntil) {
+    final t = progress;
+    if (t < glassUntil) {
       a.growing.value = this;
-    } else {
-      stopGrowing();
+    } else if (a.growing.value == this) {
+      a.growing.value = null;
+    }
+    final active = t > 0 && t < 1;
+    if (active) {
+      _transitionOwner = this;
+      a.transitioning.value = true;
+    } else if (_transitionOwner == this) {
+      _transitionOwner = null;
+      a.transitioning.value = false;
     }
   }
 
-  void stopGrowing() {
-    if (anchor?.growing.value == this) anchor!.growing.value = null;
+  void stopGrowing({bool keepTransition = false}) {
+    final a = anchor;
+    if (a == null) return;
+    if (a.growing.value == this) a.growing.value = null;
+    if (_transitionOwner == this) {
+      _transitionOwner = null;
+      if (!keepTransition) a.transitioning.value = false;
+    }
   }
 
   /// 收起时过了这个进度就通知播放条落地（[PlayerBarAnchor.onLand]）。
@@ -225,6 +246,7 @@ class _DragPreview with PlayerMorph {
   @override
   final PlayerBarAnchor anchor;
   final AnimationController _controller;
+  final _sharedPageKey = GlobalKey(debugLabel: 'drag player page');
   OverlayEntry? _entry;
 
   @override
@@ -239,7 +261,10 @@ class _DragPreview with PlayerMorph {
     // 手指一直按在播放条上，预览不接收点击
     _entry = OverlayEntry(
       builder: (_) => IgnorePointer(
-        child: _BarMorph(morph: this, child: const PlayerPage()),
+        child: _BarMorph(
+          morph: this,
+          child: PlayerPage(key: _sharedPageKey),
+        ),
       ),
     );
     Overlay.of(context, rootOverlay: true).insert(_entry!);
@@ -257,9 +282,10 @@ class _DragPreview with PlayerMorph {
           startAt: _controller.value,
           startVelocity: v,
           artHint: lastArt,
+          pageKey: _sharedPageKey,
         ),
       );
-      _dispose();
+      _dispose(handedOff: true);
     } else {
       _controller
           .animateBackWith(_spring(_controller.value, 0, v))
@@ -270,9 +296,9 @@ class _DragPreview with PlayerMorph {
     }
   }
 
-  void _dispose() {
-    // 交给路由时它已经接手了播放条的玻璃，这里只撤自己的
-    stopGrowing();
+  void _dispose({bool handedOff = false}) {
+    // 交给路由时它已经接手了播放条的玻璃和转场快照，这里只撤自己的
+    stopGrowing(keepTransition: handedOff);
     _entry
       ?..remove()
       ..dispose();
@@ -298,6 +324,7 @@ class PlayerRoute extends ModalRoute<void> with PlayerMorph {
     this.startAt,
     double? startVelocity,
     Rect? artHint,
+    this.pageKey,
   }) : _release = startVelocity {
     lastArt = artHint;
   }
@@ -307,8 +334,9 @@ class PlayerRoute extends ModalRoute<void> with PlayerMorph {
 
   final bool showQueue;
 
-  /// 从拖动预览接手时的起始进度。
+  /// 从拖动预览接手时的起始进度和已挂载的播放页 key（直接过户，松手那一下不用重搭整棵播放页）。
   final double? startAt;
+  final Key? pageKey;
 
   /// 手指松开时的速度，下一段运动从它起步；用一次就清掉。
   double? _release;
@@ -458,7 +486,9 @@ class PlayerRoute extends ModalRoute<void> with PlayerMorph {
     Animation<double> secondaryAnimation,
   ) {
     // 全屏沉浸：窗口按钮平时隐藏，鼠标移到顶部才出现
-    final page = ImmersiveTitleBar(child: PlayerPage(showQueue: showQueue));
+    final page = ImmersiveTitleBar(
+      child: PlayerPage(key: pageKey, showQueue: showQueue),
+    );
     if (!Platform.isWindows) return page;
     // Windows 上按 Esc 收起播放页
     return CallbackShortcuts(
@@ -624,7 +654,11 @@ class _BarMorphState extends State<_BarMorph> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Opacity(opacity: pageOpacity, child: page),
+                    _MorphPageSnapshot(
+                      inFlight: t > 0 && t < 1,
+                      opacity: pageOpacity,
+                      child: page!,
+                    ),
                     // 这一层已经跟着形状的顶边平移，横向再补上形状的左边；封面始终在形状里面，也被形状裁住
                     if (from != null)
                       Positioned.fromRect(
@@ -699,6 +733,120 @@ class _FlyingCover extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 转场途中（0 < t < 1）在 Impeller 上把整页播放页截成一张纹理：
+/// 既省掉流动背景着色器、歌词模糊遮罩在拖动和收起时的逐帧重算，
+/// 又把前 30% 的淡入合并进同一次贴图着色，不再走全屏 `OpacityLayer` (`saveLayer`)。
+class _MorphPageSnapshot extends StatefulWidget {
+  const _MorphPageSnapshot({
+    required this.inFlight,
+    required this.opacity,
+    required this.child,
+  });
+
+  final bool inFlight;
+  final double opacity;
+  final Widget child;
+
+  @override
+  State<_MorphPageSnapshot> createState() => _MorphPageSnapshotState();
+}
+
+class _MorphPageSnapshotState extends State<_MorphPageSnapshot> {
+  final _snapshot = SnapshotController();
+
+  void _sync() {
+    final snap = widget.inFlight && ui.ImageFilter.isShaderFilterSupported;
+    if (snap == _snapshot.allowSnapshotting) return;
+    if (snap) _snapshot.clear();
+    _snapshot.allowSnapshotting = snap;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_MorphPageSnapshot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _snapshot.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SnapshotWidget(
+    controller: _snapshot,
+    mode: SnapshotMode.permissive,
+    painter: _FadeSnapshotPainter(widget.opacity),
+    child: widget.child,
+  );
+}
+
+class _FadeSnapshotPainter implements SnapshotPainter {
+  const _FadeSnapshotPainter(this.opacity);
+
+  final double opacity;
+
+  @override
+  void addListener(ui.VoidCallback listener) {}
+
+  @override
+  void removeListener(ui.VoidCallback listener) {}
+
+  @override
+  void dispose() {}
+
+  @override
+  bool get hasListeners => false;
+
+  @override
+  void notifyListeners() {}
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    PaintingContextCallback painter,
+  ) {
+    if (opacity <= 0) return;
+    if (opacity >= 1) {
+      painter(context, offset);
+      return;
+    }
+    context.pushOpacity(offset, (opacity * 255).round().clamp(0, 255), painter);
+  }
+
+  @override
+  void paintSnapshot(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    ui.Image image,
+    Size sourceSize,
+    double pixelRatio,
+  ) {
+    if (opacity <= 0) return;
+    final src = Rect.fromLTWH(0, 0, sourceSize.width, sourceSize.height);
+    final dst = offset & size;
+    final paint = Paint()..filterQuality = FilterQuality.low;
+    if (opacity < 1) {
+      paint.color = Color.fromRGBO(255, 255, 255, opacity.clamp(0.0, 1.0));
+    }
+    context.canvas.drawImageRect(image, src, dst, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _FadeSnapshotPainter oldPainter) =>
+      oldPainter.opacity != opacity;
 }
 
 class _RRectClipper extends CustomClipper<RRect> {

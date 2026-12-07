@@ -17,6 +17,7 @@ import '../src/rust/api/types.dart';
 import 'download_actions.dart';
 import 'keyed_route.dart';
 import 'glass.dart';
+import 'local_songs_page.dart';
 import 'locate_current.dart';
 import 'playlist_actions.dart';
 import 'smooth_scroll.dart';
@@ -175,23 +176,74 @@ class SongListPage extends StatelessWidget {
       searchable: true,
       downloadable: true,
       load: () async {
-        final mine = context.read<LibraryController>().ownPlaylist(id);
-        final d = await api.getPlaylistDetail(id: id);
+        final library = context.read<LibraryController>();
+        final mine = library.ownPlaylist(id);
         final owned = await mine;
+        final isLiked = owned != null && isLikedPlaylist(owned);
+        PlaylistDetail? detail;
+        try {
+          detail = await api.getPlaylistDetail(id: id);
+        } catch (_) {
+          if (!isLiked) rethrow;
+        }
+        final localSongs = isLiked ? library.likedLocalSongs : const <Song>[];
+        final onlineSongs = detail?.songs ?? const <Song>[];
+        final seenMids = <String>{for (final s in localSongs) s.mid};
+        final mergedSongs = [
+          ...localSongs,
+          for (final s in onlineSongs)
+            if (seenMids.add(s.mid)) s,
+        ];
+        final fallbackCover = detail?.coverUrl ?? owned?.coverUrl ?? '';
         // “我喜欢”自带的封面是一张固定的红心图，铺满头部不好看，换成第一首歌的封面
-        final liked =
-            owned != null && isLikedPlaylist(owned) && d.songs.isNotEmpty;
+        final firstCover = mergedSongs
+            .map((s) => s.coverUrl)
+            .firstWhere((c) => c.isNotEmpty, orElse: () => fallbackCover);
         return (
-          title: d.title,
-          cover: liked ? d.songs.first.coverUrl : d.coverUrl,
-          creator: d.creator,
-          creatorAvatar: d.creatorAvatar,
-          creatorEuin: d.creatorEuin,
+          title: detail?.title ?? title,
+          cover: isLiked && mergedSongs.isNotEmpty ? firstCover : fallbackCover,
+          creator: detail?.creator ?? '',
+          creatorAvatar: detail?.creatorAvatar ?? '',
+          creatorEuin: detail?.creatorEuin ?? '',
           favId: owned == null ? id : null,
           period: '',
-          description: d.description,
-          songs: d.songs,
+          description: detail?.description ?? '',
+          songs: mergedSongs,
           owned: owned,
+        );
+      },
+    ),
+  );
+
+  /// 未登录时也能直接打开本机「我喜欢」（管理、播放或导入本地喜欢的歌）。
+  static Route<void> localLiked(String title) => keyedPage(
+    'playlist:local_liked',
+    (context) => SongListPage(
+      title: title,
+      searchable: true,
+      load: () async {
+        final library = context.read<LibraryController>();
+        final songs = library.likedLocalSongs;
+        final cover = songs
+            .map((s) => s.coverUrl)
+            .firstWhere((c) => c.isNotEmpty, orElse: () => '');
+        return (
+          title: title,
+          cover: cover,
+          creator: '',
+          creatorAvatar: '',
+          creatorEuin: '',
+          favId: null,
+          period: '',
+          description: '',
+          songs: songs,
+          owned: MyPlaylist(
+            dirId: 201,
+            tid: 0,
+            name: title,
+            coverUrl: cover,
+            songCount: songs.length,
+          ),
         );
       },
     ),
@@ -308,8 +360,10 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
   LibraryController? _library;
   StreamSubscription<Song>? _likedSub;
 
-  /// 见过是红心的歌。红心列表还没拉到时全都不算喜欢，只有从喜欢变成不喜欢才拿掉。
-  final _seenLiked = <int>{};
+  /// 见过是红心的歌（在线歌记 id，本地歌记 mid）。红心列表还没拉到时全都不算喜欢，只有从喜欢变成不喜欢才拿掉。
+  final _seenLiked = <String>{};
+
+  static String _songKey(Song s) => isLocalSong(s) ? s.mid : '${s.id}';
 
   /// 正在收起的行，收完才从 [_songs] 里去掉。
   final _leaving = Map<Song, CurvedAnimation>.identity();
@@ -330,9 +384,9 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
   }
 
   void _onSongLiked(Song song) {
-    final id = song.id.toInt();
-    _seenLiked.add(id);
-    final existing = _songs.where((s) => s.id.toInt() == id).firstOrNull;
+    final key = _songKey(song);
+    _seenLiked.add(key);
+    final existing = _songs.where((s) => _songKey(s) == key).firstOrNull;
     if (existing == null) {
       setState(() => _songs.insert(0, song));
       return;
@@ -343,14 +397,14 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
 
   void _onLikedChanged() {
     final library = _library!;
-    // 退出登录时红心列表清空，不算取消喜欢
-    if (!library.canLike) return;
     final gone = <Song>[];
     for (final s in _songs) {
-      final id = s.id.toInt();
+      // 退出登录时在线红心列表清空，不算取消喜欢；本地红心照常跟随
+      if (!isLocalSong(s) && !library.canLike) continue;
+      final key = _songKey(s);
       if (library.isLiked(s)) {
-        _seenLiked.add(id);
-      } else if (_seenLiked.remove(id)) {
+        _seenLiked.add(key);
+      } else if (_seenLiked.remove(key)) {
         gone.add(s);
       }
     }
@@ -626,6 +680,39 @@ class _BodyState extends State<_Body> with TickerProviderStateMixin {
                 child: Padding(
                   padding: const EdgeInsets.all(32),
                   child: Center(child: Text(l.searchNoResults)),
+                ),
+              )
+            else if (shown.isEmpty && _library != null)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 32,
+                    vertical: 40,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.favorite_border_rounded,
+                        size: 44,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        l.likedSongsEmpty,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.tonalIcon(
+                        onPressed: () =>
+                            showImportLocalSheet(context, defaultLike: true),
+                        icon: const Icon(Icons.library_add_outlined),
+                        label: Text(l.importToLikedTooltip),
+                      ),
+                    ],
+                  ),
                 ),
               )
             // 每行一样高，定位按钮才能直接算出某一首的位置；样板行拿第一首排，空歌单不放
@@ -1017,6 +1104,13 @@ class _ActionsState extends State<_Actions> {
                         ? Icons.bookmark_rounded
                         : Icons.bookmark_border_rounded,
                   ),
+                ),
+              if (widget.liked)
+                IconButton(
+                  tooltip: l.importToLikedTooltip,
+                  onPressed: () =>
+                      showImportLocalSheet(context, defaultLike: true),
+                  icon: const Icon(Icons.library_add_outlined),
                 ),
               IconButton(
                 tooltip: l.multiSelect,

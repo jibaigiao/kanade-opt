@@ -81,7 +81,7 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar>
           builder: (growing, shapeT) => GlassContainer(
             useOwnLayer: true,
             settings: KanadeGlass.navigationSettings(context),
-            quality: KanadeGlass.navigationQuality,
+            quality: KanadeGlass.qualityOf(context),
             shape: LiquidRoundedRectangle(
               borderRadius: PlayerMorph.radiusAt(
                 DesktopPlayerBar.height,
@@ -108,9 +108,12 @@ class _DesktopPlayerBarState extends State<DesktopPlayerBar>
     return ListenableBuilder(
       listenable: _visibility,
       child: bar,
-      builder: (_, bar) => Opacity(
-        opacity: _anchor.hidden.value && _anchor.growing.value == null ? 0 : 1,
-        child: bar,
+      builder: (_, bar) => Visibility(
+        visible: !_anchor.hidden.value || _anchor.growing.value != null,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: bar!,
       ),
     );
   }

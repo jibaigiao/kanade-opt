@@ -1,5 +1,7 @@
 package com.lxi.kanade
 
+import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -8,6 +10,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -22,6 +26,8 @@ class MainActivity : AudioServiceActivity() {
     private var captureTitle = ""
     private var downloads: MethodChannel? = null
     private var pendingFolder: MethodChannel.Result? = null
+    private var pendingImportFiles: MethodChannel.Result? = null
+    private var pendingImportFolder: MethodChannel.Result? = null
     /** 从下载通知冷启动，等 Dart 起来后来取。 */
     private var openDownloads = false
 
@@ -65,6 +71,45 @@ class MainActivity : AudioServiceActivity() {
             }
             pendingFolder?.success(tree != null)
             pendingFolder = null
+            return
+        }
+        if (requestCode == REQUEST_IMPORT_FILES) {
+            val out = pendingImportFiles
+            pendingImportFiles = null
+            if (resultCode != RESULT_OK || data == null) {
+                out?.success(null)
+                return
+            }
+            val uris = mutableListOf<Uri>()
+            data.clipData?.let { clip ->
+                for (i in 0 until clip.itemCount) {
+                    clip.getItemAt(i)?.uri?.let(uris::add)
+                }
+            } ?: data.data?.let(uris::add)
+            Thread {
+                val entries = collectPickedUris(uris)
+                runOnUiThread { out?.success(entries) }
+            }.start()
+            return
+        }
+        if (requestCode == REQUEST_IMPORT_FOLDER) {
+            val out = pendingImportFolder
+            pendingImportFolder = null
+            val tree = data?.data.takeIf { resultCode == RESULT_OK }
+            if (tree == null) {
+                out?.success(null)
+                return
+            }
+            try {
+                contentResolver.takePersistableUriPermission(
+                    tree,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (_: Exception) {}
+            Thread {
+                val entries = collectTreeEntries(tree)
+                runOnUiThread { out?.success(entries) }
+            }.start()
             return
         }
         if (requestCode != REQUEST_CAPTURE) return
@@ -220,6 +265,43 @@ class MainActivity : AudioServiceActivity() {
                             result.success(false)
                         }
                     }
+                    "pickAudioFiles" -> {
+                        pendingImportFiles?.success(null)
+                        pendingImportFiles = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                            )
+                        }
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQUEST_IMPORT_FILES)
+                        } catch (_: Exception) {
+                            pendingImportFiles = null
+                            result.success(null)
+                        }
+                    }
+                    "pickLocalFolder" -> {
+                        pendingImportFolder?.success(null)
+                        pendingImportFolder = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                            )
+                        }
+                        try {
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, REQUEST_IMPORT_FOLDER)
+                        } catch (_: Exception) {
+                            pendingImportFolder = null
+                            result.success(null)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -249,8 +331,106 @@ class MainActivity : AudioServiceActivity() {
         }
     }
 
+    private fun collectPickedUris(uris: List<Uri>): List<String> {
+        val entries = mutableListOf<String>()
+        val fallbackDir = File(filesDir, "local_music")
+        for (uri in uris) {
+            var name = uri.lastPathSegment?.substringAfterLast('/') ?: "track.mp3"
+            var size = 0L
+            try {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        c.getString(0)?.takeIf { it.isNotBlank() }?.let { name = it }
+                        if (!c.isNull(1)) size = c.getLong(1)
+                    }
+                }
+            } catch (_: Exception) {}
+            val persisted = try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+            val location = if (persisted) {
+                uri.toString()
+            } else {
+                // 部分第三方文件管理器不支持长期 URI 授权，拷入应用目录保证重启后仍能播放
+                try {
+                    fallbackDir.mkdirs()
+                    val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val dest = File(fallbackDir, safeName)
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: continue
+                    size = dest.length()
+                    dest.absolutePath
+                } catch (_: Exception) {
+                    continue
+                }
+            }
+            entries.add("$location\t$name\t$size\t")
+        }
+        return entries
+    }
+
+    private fun collectTreeEntries(tree: Uri): List<String> {
+        val out = mutableListOf<String>()
+        fun walk(docId: String, depth: Int) {
+            if (depth > 4) return
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            try {
+                contentResolver.query(
+                    children,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val childId = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        val mime = c.getString(3)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            walk(childId, depth + 1)
+                            continue
+                        }
+                        val doc = DocumentsContract.buildDocumentUriUsingTree(tree, childId)
+                        val alias = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            try {
+                                MediaStore.getMediaUri(this, doc)?.let { "media:${ContentUris.parseId(it)}" }
+                            } catch (_: Exception) {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        out.add("$doc\t$name\t${c.getLong(2)}\t${alias.orEmpty()}")
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        walk(DocumentsContract.getTreeDocumentId(tree), 0)
+        return out
+    }
+
     companion object {
         private const val REQUEST_CAPTURE = 7301
         private const val REQUEST_FOLDER = 7302
+        private const val REQUEST_IMPORT_FILES = 7303
+        private const val REQUEST_IMPORT_FOLDER = 7304
     }
 }

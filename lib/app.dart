@@ -17,6 +17,7 @@ import 'library/library_controller.dart';
 import 'player/floating_lyrics.dart';
 import 'player/media_session.dart';
 import 'player/player_controller.dart';
+import 'settings/glass_quality_controller.dart';
 import 'settings/locale_controller.dart';
 import 'settings/lyric_settings.dart';
 import 'settings/lyrics_window_settings.dart';
@@ -44,7 +45,7 @@ Future<void> initApp({String? dataDir, bool hidden = false}) async {
   // 预热玻璃着色器，避免第一次出现玻璃时闪白
   await KanadeGlass.initialize();
   unawaited(loadCoverShadow());
-  if (Platform.isWindows) {
+  if (Platform.isWindows || Platform.isAndroid) {
     unawaited(
       WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) async {
         await PlayerPage.warmUp();
@@ -72,6 +73,7 @@ class AppProviders extends StatelessWidget {
       providers: [
         ChangeNotifierProvider(create: (_) => LocaleController()),
         ChangeNotifierProvider(create: (_) => ThemeController()),
+        ChangeNotifierProvider(create: (_) => GlassQualityController()),
         ChangeNotifierProvider(create: (_) => LyricSettings()),
         ChangeNotifierProvider(create: (_) => DesktopSettings()),
         ChangeNotifierProvider(create: (_) => LyricsWindowSettings()),

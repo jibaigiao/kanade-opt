@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../data/data_ext.dart';
 import '../src/rust/api/music.dart' as api;
 import '../src/rust/api/types.dart';
 
@@ -30,6 +33,28 @@ class DownloadController extends ChangeNotifier {
 
   /// 先加入的在前。
   Iterable<DownloadItem> get items => _items.values;
+
+  /// 已导入或扫描到的本地歌曲（新的在前）。
+  List<Song> get localSongs => [
+    for (final d in _items.values.toList().reversed)
+      if (d.state == DownloadState.done && isLocalSong(d.song)) d.song,
+  ];
+
+  /// 取出最近一次 `importFiles` / `importFolder` 涉及的全部本地歌曲（含已存在重选的），供一键加入「我喜欢」。
+  List<Song> lastImportedSongs() {
+    final raw = api.getPref(key: '_last_imported_mids');
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final mids = (jsonDecode(raw) as List<dynamic>).cast<String>();
+      return [
+        for (final mid in mids)
+          if (_items[mid] case final d? when d.state == DownloadState.done)
+            d.song,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
 
   /// 这首歌的最新记录，下载进度也跟着变。只有进度往前走时不通知本控制器的监听者，
   /// 免得整个下载页每 300ms 重建一次；要显示进度的地方监听这个。
@@ -103,6 +128,92 @@ class DownloadController extends ChangeNotifier {
     _reload();
     notifyListeners();
     return n;
+  }
+
+  static const _audioExtensions = [
+    'flac',
+    'mp3',
+    'm4a',
+    'ogg',
+    'wav',
+    'opus',
+    'aac',
+    'lrc',
+  ];
+
+  /// 选择音频文件导入本地歌曲；取消选择返回 null。
+  Future<int?> importFiles() async {
+    final List<String> entries;
+    if (Platform.isAndroid) {
+      final picked = await const MethodChannel(
+        'kanade/downloads',
+      ).invokeListMethod<String>('pickAudioFiles');
+      if (picked == null || picked.isEmpty) return null;
+      entries = picked;
+    } else {
+      final files = await openFiles(
+        acceptedTypeGroups: const [
+          XTypeGroup(label: 'Audio', extensions: _audioExtensions),
+        ],
+      );
+      if (files.isEmpty) return null;
+      entries = [
+        for (final f in files)
+          '${f.path}\t${f.name}\t${await f.length()}\t',
+      ];
+    }
+    final n = await api.importLocalSongs(entries: entries);
+    _reload();
+    notifyListeners();
+    return n;
+  }
+
+  /// 选择文件夹批量扫描导入本地歌曲；取消选择返回 null。
+  Future<int?> importFolder() async {
+    final List<String> entries;
+    if (Platform.isAndroid) {
+      final picked = await const MethodChannel(
+        'kanade/downloads',
+      ).invokeListMethod<String>('pickLocalFolder');
+      if (picked == null) return null;
+      entries = picked;
+    } else {
+      final path = await getDirectoryPath();
+      if (path == null) return null;
+      entries = await _scanDesktopDirectory(Directory(path));
+    }
+    final n = await api.importLocalSongs(entries: entries);
+    _reload();
+    notifyListeners();
+    return n;
+  }
+
+  static Future<List<String>> _scanDesktopDirectory(Directory root) async {
+    final out = <String>[];
+    Future<void> walk(Directory dir, int depth) async {
+      if (depth > 4) return;
+      try {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is Directory) {
+            await walk(entity, depth + 1);
+          } else if (entity is File) {
+            final name = entity.uri.pathSegments.lastWhere(
+              (s) => s.isNotEmpty,
+              orElse: () => entity.path,
+            );
+            final dot = name.lastIndexOf('.');
+            if (dot < 0) continue;
+            final ext = name.substring(dot + 1).toLowerCase();
+            if (!_audioExtensions.contains(ext)) continue;
+            final len = await entity.length();
+            out.add('${entity.path}\t$name\t$len\t');
+          }
+        }
+      } catch (_) {}
+    }
+
+    await walk(root, 0);
+    return out;
   }
 
   Future<void> remove(String mid) => api.removeDownload(mid: mid);

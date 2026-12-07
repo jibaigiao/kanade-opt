@@ -25,7 +25,7 @@ use crate::frb_generated::StreamSink;
 mod restore;
 mod tags;
 
-pub use restore::{local_lyric, restore};
+pub use restore::{import_entries, local_lyric, restore};
 use tags::{file_stem, lrc_text, sniff, write_tags};
 
 const REFERER: &str = "https://y.qq.com/";
@@ -76,6 +76,9 @@ struct Record {
     /// 在这台设备上下载（或换音质重下）的时间，毫秒；重装后找回来的、导入的本地歌和旧记录都没有。
     #[serde(default)]
     downloaded_at: Option<i64>,
+    /// 用户主动导入的外部音频文件：移除记录时不删原文件，只清应用自己的缓存副本。
+    #[serde(default)]
+    imported: bool,
 }
 
 impl Record {
@@ -468,6 +471,7 @@ impl Downloader {
                     file: None,
                     lrc: None,
                     cover: None,
+                    imported: false,
                     error: None,
                     created: now + i as i64,
                     downloaded_at: Some(now + i as i64),
@@ -487,7 +491,11 @@ impl Downloader {
         let _ = std::fs::remove_file(self.part(mid));
         if let Some(rec) = load(mid) {
             for file in rec.file.iter().chain(rec.lrc.iter()) {
-                platform::delete(file);
+                // 用户导入的外部音乐只移除列表记录，绝不误删用户手机/电脑里的原音频；
+                // 若是因部分文件管理器无长期授权而拷进内部 local_music 目录的副本则一并清理。
+                if !rec.imported || file.contains("local_music") {
+                    platform::delete(file);
+                }
             }
             if let Some(cover) = &rec.cover {
                 let _ = std::fs::remove_file(cover);

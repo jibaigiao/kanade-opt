@@ -5,8 +5,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../settings/glass_quality_controller.dart';
 
 /// 液态玻璃的统一参数。
 abstract final class KanadeGlass {
@@ -16,25 +19,39 @@ abstract final class KanadeGlass {
     'FLUTTER_TEST',
   );
 
-  /// Windows 没有 shader image filter，用共享内容纹理做折射；
+  /// 用户在设置页选的液态玻璃画质档位；未包 Provider 的单测默认用高画质。
+  static GlassQuality preferredQuality = GlassQuality.premium;
+
+  /// Windows 没有 shader image filter，用共享内容纹理做折射；精简毛玻璃档位不需要截图折射。
   /// 玻璃控件要放在 [backdropSource] 外面，否则会采样到自己。
   /// 纹理截下来先做一次真正的高斯模糊，和安卓 premium 的背景模糊一致；
   /// 玻璃 shader 自带的五点近似模糊会让背后的文字出重影。
   static Widget backdropScope({required Widget child, double blur = _blur}) =>
-      Platform.isWindows
-      ? GlassBackdropScope(blurSigma: blur, child: child)
-      : child;
+      Builder(
+        builder: (context) {
+          final q = qualityOf(context);
+          return Platform.isWindows && q != GlassQuality.minimal
+              ? GlassBackdropScope(blurSigma: blur, child: child)
+              : child;
+        },
+      );
 
   static const double _blur = 2;
 
   static Widget backdropSource({
     required Widget child,
     Rect Function(Size size)? captureBounds,
-  }) => Platform.isWindows
-      ? GlassBackdropSource(captureBounds: captureBounds, child: child)
-      : child;
+  }) => Builder(
+    builder: (context) {
+      final q = qualityOf(context);
+      return Platform.isWindows && q != GlassQuality.minimal
+          ? GlassBackdropSource(captureBounds: captureBounds, child: child)
+          : child;
+    },
+  );
 
-  static GlassQuality get navigationQuality =>
+  /// 平台能支持的最高玻璃档位。
+  static GlassQuality get _platformMaxQuality =>
       !_isFlutterTest &&
           !Platform.isWindows &&
           !Platform.isLinux &&
@@ -42,10 +59,25 @@ abstract final class KanadeGlass {
       ? GlassQuality.premium
       : GlassQuality.standard;
 
+  static GlassQuality _resolve(GlassQuality desired) {
+    if (desired == GlassQuality.minimal) return GlassQuality.minimal;
+    if (desired == GlassQuality.standard) return GlassQuality.standard;
+    return _platformMaxQuality;
+  }
+
+  static GlassQuality get navigationQuality => _resolve(preferredQuality);
+
+  /// 订阅 [GlassQualityController]，设置页切换档位时当场刷新全部玻璃控件。
+  static GlassQuality qualityOf(BuildContext context) {
+    final desired =
+        Provider.of<GlassQualityController?>(context)?.mode ?? preferredQuality;
+    return _resolve(desired);
+  }
+
   static bool _usesPremiumRenderer(BuildContext context, GlassQuality quality) {
     final ceiling = GlassAdaptiveScopeData.maybeOf(context)?.effectiveQuality;
     return quality == GlassQuality.premium &&
-        navigationQuality == GlassQuality.premium &&
+        _platformMaxQuality == GlassQuality.premium &&
         (ceiling == null || ceiling == GlassQuality.premium);
   }
 
@@ -78,10 +110,10 @@ abstract final class KanadeGlass {
             ],
           );
     }
-    final circularLens = Platform.isWindows;
+    final circularLens = quality != GlassQuality.minimal && Platform.isWindows;
     return LiquidGlassSettings(
       thickness: circularLens ? 72 : 10,
-      blur: _blur,
+      blur: quality == GlassQuality.minimal ? 14 : _blur,
       refractiveIndex: 1.18,
       lensModel: circularLens
           ? GlassLensModel.circularArc
@@ -97,7 +129,13 @@ abstract final class KanadeGlass {
       rimLight: circularLens ? (isDark ? 1.05 : 0.85) : 0,
       ambientStrength: 0,
       saturation: 1.15,
-      glassColor: isDark ? const Color(0x20141820) : const Color(0x14FFFFFF),
+      glassColor: isDark
+          ? (quality == GlassQuality.minimal
+                ? const Color(0x66181C24)
+                : const Color(0x20141820))
+          : (quality == GlassQuality.minimal
+                ? const Color(0x88FFFFFF)
+                : const Color(0x14FFFFFF)),
       bodyMode: GlassBodyMode.clear,
       glowIntensity: 0,
       shadowElevation: 0.35,
@@ -124,18 +162,23 @@ abstract final class KanadeGlass {
     shadowElevation: 0,
   );
 
-  /// 着色压得很淡，让后面的封面透得出来；iOS 材质用它自己实测的底色。
+  /// 着色压得很淡，让后面的封面透得出来；iOS 材质用它自己实测的底色，精简毛玻璃适当加深底色保证可读性。
   static LiquidGlassSettings navigationSettings(BuildContext context) {
-    final settings = surfaceSettings(context, quality: navigationQuality);
-    if (_usesPremiumRenderer(context, navigationQuality)) return settings;
+    final q = qualityOf(context);
+    final settings = surfaceSettings(context, quality: q);
+    if (_usesPremiumRenderer(context, q)) return settings;
+    final alpha = q == GlassQuality.minimal ? 0.58 : 0.16;
     return settings.copyWith(
-      glassColor: Theme.of(context).colorScheme.surfaceContainer
-          .withValues(alpha: 0.16),
+      glassColor: Theme.of(
+        context,
+      ).colorScheme.surfaceContainer.withValues(alpha: alpha),
     );
   }
 
   static Future<void> initialize() async {
     await LiquidGlassWidgets.initialize(enablePerformanceMonitor: false);
+    // 提前加载轻量透镜着色器，切换「轻量透镜」档位时当场生效不闪。
+    unawaited(LightweightLiquidGlass.preWarm());
     if (Platform.isWindows) {
       // 窗口首帧完成后再预热实际 GPU 绘制，不只把 shader 文件加载进内存。
       unawaited(
@@ -399,43 +442,45 @@ class GlassBackScaffold extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      body: KanadeGlass.backdropScope(
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: KanadeGlass.backdropSource(
-                // Only the floating back button samples this source. Keep its
-                // lens/blur margin without copying the whole fullscreen list.
-                captureBounds: (_) => Rect.fromLTWH(
-                  0,
-                  0,
-                  112,
-                  MediaQuery.paddingOf(context).top + 112,
+      body: GlassBackdropGroup(
+        child: KanadeGlass.backdropScope(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: KanadeGlass.backdropSource(
+                  // Only the floating back button samples this source. Keep its
+                  // lens/blur margin without copying the whole fullscreen list.
+                  captureBounds: (_) => Rect.fromLTWH(
+                    0,
+                    0,
+                    112,
+                    MediaQuery.paddingOf(context).top + 112,
+                  ),
+                  // Material rather than ColoredBox so list tiles in the body keep their ink.
+                  child: Material(color: scheme.surface, child: body),
                 ),
-                // Material rather than ColoredBox so list tiles in the body keep their ink.
-                child: Material(color: scheme.surface, child: body),
               ),
-            ),
-            Positioned(
-              left: 16,
-              top: MediaQuery.paddingOf(context).top + 8,
-              child: GlassIconButton(
-                useOwnLayer: true,
-                settings: KanadeGlass.navigationSettings(context),
-                quality: KanadeGlass.navigationQuality,
-                semanticLabel: MaterialLocalizations.of(context)
-                    .backButtonTooltip,
-                onPressed: () async {
-                  final nav = Navigator.of(context);
-                  // 套在 PlayerBarPage 里的第一页：里面那层退不了，交给外面那层
-                  final outer = nav.context
-                      .findAncestorStateOfType<NavigatorState>();
-                  if (!await nav.maybePop()) outer?.maybePop();
-                },
-                icon: Icon(Icons.arrow_back_rounded, color: scheme.onSurface),
+              Positioned(
+                left: 16,
+                top: MediaQuery.paddingOf(context).top + 8,
+                child: GlassIconButton(
+                  useOwnLayer: true,
+                  settings: KanadeGlass.navigationSettings(context),
+                  quality: KanadeGlass.qualityOf(context),
+                  semanticLabel: MaterialLocalizations.of(context)
+                      .backButtonTooltip,
+                  onPressed: () async {
+                    final nav = Navigator.of(context);
+                    // 套在 PlayerBarPage 里的第一页：里面那层退不了，交给外面那层
+                    final outer = nav.context
+                        .findAncestorStateOfType<NavigatorState>();
+                    if (!await nav.maybePop()) outer?.maybePop();
+                  },
+                  icon: Icon(Icons.arrow_back_rounded, color: scheme.onSurface),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

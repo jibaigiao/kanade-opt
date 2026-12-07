@@ -1005,7 +1005,7 @@ class TabIndicatorState extends State<TabIndicator>
                             children: [
                               // Unselected (inverse clipped — visible OUTSIDE pill)
                               ClipPath(
-                                clipBehavior: Clip.antiAliasWithSaveLayer,
+                                clipBehavior: Clip.antiAlias,
                                 clipper: JellyClipper(
                                   itemCount: widget.tabCount,
                                   alignment: alignment
@@ -1025,7 +1025,7 @@ class TabIndicatorState extends State<TabIndicator>
                               ),
                               // Selected (forward clipped — visible INSIDE pill)
                               ClipPath(
-                                clipBehavior: Clip.antiAliasWithSaveLayer,
+                                clipBehavior: Clip.antiAlias,
                                 clipper: JellyClipper(
                                   itemCount: widget.tabCount,
                                   alignment: alignment
@@ -1056,26 +1056,29 @@ class TabIndicatorState extends State<TabIndicator>
 
           // 3. Moving Glass Indicator Layer — on top so it refracts
           // the merged icon RepaintBoundary AND the glow beneath it.
-          AnimatedGlassIndicator(
-            velocity: velocity,
-            itemCount: widget.tabCount,
-            alignment: alignment,
-            thickness: thickness,
-            quality: widget.quality,
-            indicatorColor: indicatorColor,
-            isBackgroundIndicator: false,
-            paintBackground: false,
-            paintGlass: true,
-            padding: const EdgeInsets.all(4),
-            expansion:
-                widget.indicatorExpansion.resolve(Directionality.of(context)),
-            settings: widget.indicatorSettings,
-            borderRadius: indicatorRadius,
-            pinchStrength: widget.indicatorPinchStrength,
-            backgroundKey: widget.platformViewBackdrop
-                ? _iconLayerKey
-                : widget.backgroundKey,
-          ),
+          // Unmounted at rest (thickness <= 0.005) where visibility is ~0 to
+          // avoid keeping an idle RepaintBoundary + LiquidGlassLayer attached.
+          if (widget.visible && thickness > 0.005)
+            AnimatedGlassIndicator(
+              velocity: velocity,
+              itemCount: widget.tabCount,
+              alignment: alignment,
+              thickness: thickness,
+              quality: widget.quality,
+              indicatorColor: indicatorColor,
+              isBackgroundIndicator: false,
+              paintBackground: false,
+              paintGlass: true,
+              padding: const EdgeInsets.all(4),
+              expansion: widget.indicatorExpansion
+                  .resolve(Directionality.of(context)),
+              settings: widget.indicatorSettings,
+              borderRadius: indicatorRadius,
+              pinchStrength: widget.indicatorPinchStrength,
+              backgroundKey: widget.platformViewBackdrop
+                  ? _iconLayerKey
+                  : widget.backgroundKey,
+            ),
         ],
       ),
     );

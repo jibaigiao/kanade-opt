@@ -27,7 +27,7 @@ pub(super) struct Info {
 
 pub(super) fn is_audio(name: &str) -> bool {
     let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
-    ["flac", "mp3", "m4a", "ogg", "wav"]
+    ["flac", "mp3", "m4a", "ogg", "wav", "opus", "aac"]
         .iter()
         .any(|e| ext.eq_ignore_ascii_case(e))
 }
@@ -151,7 +151,14 @@ pub(super) fn save_cover(mid: &str, picture: &Option<(Vec<u8>, &str)>) -> Option
 }
 
 /// 本地歌的记录：按标签重新读一遍信息；[mid] 是已有记录的就沿用，播放队列里的还认得。
-pub(super) fn local_record(mid: Option<&str>, entry: &Entry, info: &Info, lrc: Option<String>, created: i64) -> (String, Record) {
+pub(super) fn local_record(
+    mid: Option<&str>,
+    entry: &Entry,
+    info: &Info,
+    lrc: Option<String>,
+    created: i64,
+    imported: bool,
+) -> (String, Record) {
     let mut song = local_song(entry, info);
     if let Some(mid) = mid {
         song.mid = mid.into();
@@ -171,6 +178,7 @@ pub(super) fn local_record(mid: Option<&str>, entry: &Entry, info: &Info, lrc: O
         created,
         cover,
         downloaded_at: None,
+        imported,
     };
     (song.mid, rec)
 }
@@ -234,7 +242,7 @@ pub async fn restore() -> Result<u32> {
                 let Some(mut rec) = load(&mid) else { continue };
                 match &info {
                     Some(info) if is_local(&mid) => {
-                        rec = local_record(Some(&mid), &entry, info, lrc, rec.created).1;
+                        rec = local_record(Some(&mid), &entry, info, lrc, rec.created, rec.imported).1;
                         restored += 1;
                     }
                     _ => {
@@ -270,9 +278,10 @@ pub async fn restore() -> Result<u32> {
                             created,
                             cover: None,
                             downloaded_at: None,
+                            imported: false,
                         },
                     ),
-                    None => local_record(None, &entry, &info, lrc, created),
+                    None => local_record(None, &entry, &info, lrc, created, false),
                 };
                 // 这首已经有记录（比如重装后又下了一遍）就不动它
                 if load(&mid).is_some() {
@@ -289,6 +298,151 @@ pub async fn restore() -> Result<u32> {
         }
     }
     Ok(restored)
+}
+
+fn fallback_info(name: &str) -> Info {
+    let ext = name
+        .rsplit_once('.')
+        .map_or(String::new(), |(_, e)| e.to_ascii_lowercase());
+    let quality = match ext.as_str() {
+        "flac" | "wav" => Quality::Lossless,
+        "mp3" => Quality::Standard,
+        "ogg" => Quality::Ogg192,
+        _ => Quality::Low,
+    };
+    Info {
+        mark: None,
+        title: String::new(),
+        artist: String::new(),
+        album: String::new(),
+        secs: 0,
+        quality,
+        picture: None,
+    }
+}
+
+/// 从文件选择器或文件夹扫描导入本地音频，每行格式为 `地址\t文件名\t大小\t别名(可选)`。
+/// 支持同时选入同名 `.lrc`，桌面端也会自动查找同目录下的同名 `.lrc`；返回导入/更新的首数。
+pub async fn import_entries(lines: Vec<String>) -> Result<u32> {
+    let entries: Vec<Entry> = lines
+        .iter()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let file = parts.next()?.trim();
+            if file.is_empty() {
+                return None;
+            }
+            let name = parts
+                .next()
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    std::path::Path::new(file)
+                        .file_name()
+                        .map_or_else(|| file.to_owned(), |n| n.to_string_lossy().into_owned())
+                });
+            let size = parts
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or_else(|| std::fs::metadata(file).map_or(0, |m| m.len()));
+            let alias = parts.next().filter(|a| !a.is_empty()).map(str::to_owned);
+            Some(Entry {
+                file: file.to_owned(),
+                name,
+                size,
+                alias,
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return Ok(0);
+    }
+
+    let mut known = HashMap::new();
+    for (mid, rec) in records() {
+        if let Some(file) = &rec.file {
+            known.insert(file.clone(), mid.clone());
+            if let Some(alias) = media_alias(file) {
+                known.insert(alias, mid.clone());
+            }
+        }
+    }
+
+    let mut lrcs: HashMap<String, String> = HashMap::new();
+    for e in &entries {
+        let lower = e.name.to_lowercase();
+        if let Some(stem) = lower.strip_suffix(".lrc") {
+            lrcs.insert(stem.to_owned(), e.file.clone());
+        }
+    }
+
+    let parsed = tokio::task::spawn_blocking(move || {
+        entries
+            .into_iter()
+            .filter(|e| is_audio(&e.name))
+            .map(|e| {
+                let existing = known
+                    .get(&e.file)
+                    .or_else(|| e.alias.as_ref().and_then(|a| known.get(a)))
+                    .cloned();
+                let info = read_info(&e).unwrap_or_else(|| fallback_info(&e.name));
+                let stem_lower = stem_of(&e.name).to_lowercase();
+                let lrc = lrcs.get(&stem_lower).cloned().or_else(|| {
+                    if e.file.contains("://") {
+                        return None;
+                    }
+                    let sibling = std::path::Path::new(&e.file).with_extension("lrc");
+                    sibling
+                        .is_file()
+                        .then(|| sibling.to_string_lossy().into_owned())
+                });
+                (e, existing, info, lrc)
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
+
+    let now = now_ms() as i64;
+    let mut count = 0u32;
+    let mut touched_mids = Vec::new();
+    for (i, (entry, existing, info, lrc)) in parsed.into_iter().enumerate() {
+        if let Some(mid) = &existing {
+            if !is_local(mid) {
+                continue;
+            }
+        }
+        let existing_rec = existing.as_deref().and_then(load);
+        let created = existing_rec
+            .as_ref()
+            .map_or(now + i as i64, |r| r.created);
+        let merged_lrc = lrc.or_else(|| existing_rec.and_then(|r| r.lrc));
+        let (mid, rec) = local_record(
+            existing.as_deref(),
+            &entry,
+            &info,
+            merged_lrc,
+            created,
+            true,
+        );
+        touched_mids.push(mid.clone());
+        if existing.is_none() && load(&mid).is_some_and(|r| !is_local(&mid) || r.file.is_some()) {
+            // 同一文件路径已经导入过：刷新标签与歌词，不重复计数但仍保存最新元数据
+            save(&mid, &rec);
+            if let Some(d) = DOWNLOADER.get() {
+                d.emit_record(&rec);
+            }
+            continue;
+        }
+        save(&mid, &rec);
+        if let Some(d) = DOWNLOADER.get() {
+            d.emit_record(&rec);
+        }
+        count += 1;
+    }
+    if let Ok(json) = serde_json::to_string(&touched_mids) {
+        let _ = super::core().store.kv_set("pref:_last_imported_mids", &json);
+    }
+    Ok(count)
 }
 
 pub(super) fn read_text(file: &str) -> Option<String> {

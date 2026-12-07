@@ -8,6 +8,7 @@ import '../player/player_controller.dart';
 import '../src/rust/api/types.dart';
 import 'download_actions.dart';
 import 'glass.dart';
+import 'local_songs_page.dart';
 import 'sliding_segments.dart';
 import 'song_tile.dart';
 import 'widgets.dart';
@@ -83,6 +84,11 @@ class _DownloadsPageState extends State<DownloadsPage> {
                         running ? l.downloadPauseAll : l.downloadResumeAll,
                       ),
                     ),
+                  IconButton(
+                    tooltip: l.importLocalSongs,
+                    onPressed: () => showImportLocalSheet(context),
+                    icon: const Icon(Icons.audio_file_outlined),
+                  ),
                 ],
               ),
             ),

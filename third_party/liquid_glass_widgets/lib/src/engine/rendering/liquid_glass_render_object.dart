@@ -318,6 +318,11 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox
   /// See [_matteDevicePixelRatio].
   static const double _kAnimatingMattePixelBudget = 1024 * 1024;
 
+  /// Tighter physical-pixel budget when a large surface (height > 120dp, e.g.
+  /// player bar morphing into full-screen sheet) rebuilds its SDF matte on the
+  /// UI thread via [Picture.toImageSync] every frame.
+  static const double _kLargeMorphMattePixelBudget = 128 * 128;
+
   /// The pixel ratio [_geometryImage] was rasterized at. Equal to
   /// [devicePixelRatio] unless the matte was capped.
   double _geometryImageDevicePixelRatio = 1;
@@ -367,7 +372,20 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox
   ui.Rect _paintBounds = ui.Rect.zero;
 
   @override
-  ui.Rect get paintBounds => _paintBounds;
+  ui.Rect get paintBounds {
+    var bounds = _paintBounds.isEmpty ? (Offset.zero & size) : _paintBounds;
+    for (final geometryRo in link.shapes) {
+      if (!geometryRo.attached || !geometryRo.hasSize) continue;
+      final geoBounds = MatrixUtils.transformRect(
+        geometryRo.getTransformTo(this),
+        Offset.zero & geometryRo.size,
+      );
+      if (geoBounds.isFinite && !geoBounds.isEmpty) {
+        bounds = bounds.isEmpty ? geoBounds : bounds.expandToInclude(geoBounds);
+      }
+    }
+    return bounds;
+  }
 
   // Reusable list to avoid per-frame allocations during paint traversal.
   final _shapesWithGeometry =
@@ -466,7 +484,7 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox
       _updateGeometrySync(
         _shapesWithGeometry,
         boundingBox,
-        capped: _rebuiltGeometryLastPaint,
+        capped: _rebuiltGeometryLastPaint || boundingBox.height > 120,
       );
 
       // The image is now current — no latency. On the very first frame there
@@ -959,9 +977,12 @@ abstract class LiquidGlassRenderObject extends RenderProxyBox
   double _matteDevicePixelRatio(Size logicalSize, {required bool capped}) {
     final dpr = devicePixelRatio;
     if (!capped) return dpr;
+    final budget = logicalSize.height > 120
+        ? _kLargeMorphMattePixelBudget
+        : _kAnimatingMattePixelBudget;
     final pixels = logicalSize.width * logicalSize.height * dpr * dpr;
-    if (pixels <= _kAnimatingMattePixelBudget) return dpr;
-    return dpr * sqrt(_kAnimatingMattePixelBudget / pixels);
+    if (pixels <= budget) return dpr;
+    return dpr * sqrt(budget / pixels);
   }
 
   /// Requests one more paint after a capped rebuild. Nothing repaints a

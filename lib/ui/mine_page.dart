@@ -18,6 +18,7 @@ import 'downloads_page.dart';
 import 'glass.dart';
 import 'kanade_dialog.dart';
 import 'keyed_route.dart';
+import 'local_songs_page.dart';
 import 'login_dialog.dart';
 import 'playlist_actions.dart';
 import 'settings/settings_page.dart';
@@ -212,6 +213,9 @@ class _LoggedOut extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final likedCount = context.select<LibraryController, int>(
+      (c) => c.likedCount,
+    );
     void qr(LoginKind kind) => showKanadeDialog<void>(
       context,
       builder: (_) => QrLoginDialog(kind: kind),
@@ -243,6 +247,21 @@ class _LoggedOut extends StatelessWidget {
               subtitle: l.loginPrompt,
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+            child: SizedBox(
+              height: 52,
+              child: _SmallTile(
+                icon: Icons.favorite,
+                label: l.likedSongs,
+                trailing: likedCount > 0 ? '$likedCount' : null,
+                onTap: () => Navigator.of(
+                  context,
+                ).push(SongListPage.localLiked(l.likedSongs)),
+              ),
+            ),
+          ),
+          const _LocalMusicBanner(),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
             child: Text(
@@ -476,20 +495,22 @@ class _LoggedInState extends State<_LoggedIn> {
   bool _isCreated(PlaylistBrief p) =>
       p.creator.isEmpty || p.creator == widget.user.nickname;
 
-  /// “我喜欢”是 dirId 201 的那个自建歌单，点开时才去取它的 id。
+  /// “我喜欢”是 dirId 201 的那个自建歌单，点开时才去取它的 id；断网或接口异常时回退展示本机「我喜欢」。
   Future<void> _openLiked() async {
     final l = AppLocalizations.of(context);
     final nav = Navigator.of(context);
-    final overlay = Overlay.of(context, rootOverlay: true);
+    final library = context.read<LibraryController>();
     try {
-      final liked = (await context.read<LibraryController>().myPlaylists())
+      final liked = (await library.myPlaylists())
           .where(isLikedPlaylist)
           .firstOrNull;
       if (liked != null) {
         nav.push(SongListPage.playlist(liked.tid.toString(), liked.name));
+      } else {
+        nav.push(SongListPage.localLiked(l.likedSongs));
       }
-    } catch (e) {
-      Toast.show(overlay, l.loadFailed(errorText(l, e)), kind: ToastKind.error);
+    } catch (_) {
+      nav.push(SongListPage.localLiked(l.likedSongs));
     }
   }
 
@@ -501,12 +522,23 @@ class _LoggedInState extends State<_LoggedIn> {
     if (library.likedCount != _likedCountAtLoad) {
       setState(() => _loadLiked(library.myPlaylists()));
     }
+    final local = library.likedLocalSongs;
     try {
-      final songs = (await _liked)?.songs ?? const [];
+      final online = (await _liked)?.songs ?? const [];
+      final seen = <String>{for (final s in local) s.mid};
+      final songs = [
+        ...local,
+        for (final s in online)
+          if (seen.add(s.mid)) s,
+      ];
       if (songs.isNotEmpty) {
         await player.playList(songs, 0, picked: false, liked: true);
       }
     } catch (e) {
+      if (local.isNotEmpty) {
+        await player.playList(local, 0, picked: false, liked: true);
+        return;
+      }
       Toast.show(overlay, l.loadFailed(errorText(l, e)), kind: ToastKind.error);
     }
   }
@@ -519,6 +551,12 @@ class _LoggedInState extends State<_LoggedIn> {
     final likedCount = context.select<LibraryController, int>(
       (c) => c.likedCount,
     );
+    final localLikedCover = context
+        .read<LibraryController>()
+        .likedLocalSongs
+        .map((s) => s.coverUrl)
+        .where((c) => c.isNotEmpty)
+        .firstOrNull;
     final downloading = context.select<DownloadController, int>(
       (c) => c.items.where((d) => d.state != DownloadState.done).length,
     );
@@ -559,7 +597,7 @@ class _LoggedInState extends State<_LoggedIn> {
     final liked = FutureBuilder(
       future: _liked,
       builder: (context, snap) => _LikedCard(
-        cover: snap.data?.songs.firstOrNull?.coverUrl,
+        cover: localLikedCover ?? snap.data?.songs.firstOrNull?.coverUrl,
         count: likedCount,
         onTap: _openLiked,
         onPlay: _playLiked,
@@ -774,6 +812,8 @@ class _LoggedInState extends State<_LoggedIn> {
                         SizedBox(height: 52 * grow, child: recent),
                         const SizedBox(height: 8),
                         SizedBox(height: 52 * grow, child: downloads),
+                        const SizedBox(height: 8),
+                        const _LocalMusicBanner(horizontalPadding: 0),
                       ],
                     ),
                   ),
@@ -851,7 +891,13 @@ class _LoggedInState extends State<_LoggedIn> {
           ),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+              padding: const EdgeInsets.only(top: 10),
+              child: const _LocalMusicBanner(),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 12),
               child: header,
             ),
           ),
@@ -891,7 +937,7 @@ class _LikedCard extends StatelessWidget {
         onTap: onTap,
         child: Stack(
           children: [
-            if (cover != null)
+            if (cover != null && cover.isNotEmpty)
               Positioned(
                 right: 16,
                 top: 14,
@@ -957,6 +1003,75 @@ class _LikedCard extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 「我的」页本地音乐入口卡片（登录前后都可用），支持一键打开列表或直接导入音频。
+class _LocalMusicBanner extends StatelessWidget {
+  const _LocalMusicBanner({this.horizontalPadding = 16});
+
+  final double horizontalPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final count = context.select<DownloadController, int>(
+      (d) => d.localSongs.length,
+    );
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+      child: Material(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => Navigator.of(context).push(LocalSongsPage.route()),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.folder_special_outlined,
+                  size: 20,
+                  color: scheme.primary,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l.localSongs,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        count > 0 ? l.songCount(count) : l.importLocalHint,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: () => showImportLocalSheet(context),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: Text(l.importAction),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

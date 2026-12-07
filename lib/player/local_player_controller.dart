@@ -142,7 +142,7 @@ class _LocalPlayerController extends PlayerController {
   final Player _player;
   final bool Function(Song)? _isLiked;
   AppLifecycleListener? _exitListener;
-  late final Future<void> _androidDiskCache = _configureAndroidDiskCache();
+  late final Future<void> _androidAudio = _configureAndroidAudio();
   final List<StreamSubscription> _subs = [];
   final _random = Random();
   late final _effects = MpvAudioEffects(
@@ -879,14 +879,12 @@ class _LocalPlayerController extends PlayerController {
     return true;
   }
 
-  Future<void> _configureAndroidDiskCache() async {
+  Future<void> _configureAndroidAudio() async {
     final native = _player.platform;
     if (native is! NativePlayer) return;
-    // OpenSL ES 默认一次交给系统 250ms 的音频，整块共用一个音量，
-    // 淡入淡出听起来就是每 0.25 秒跳一级。缩到 50ms 让音量变化连贯。
-    await native.setProperty('opensles-buffer-size-in-ms', '50');
+    await native.setProperty('ao', 'audiotrack');
+    await native.setProperty('audio-channels', 'auto');
     try {
-      // Android 的默认目录可能不可写，mpv 会退回内存缓存。
       final directory = await getTemporaryDirectory();
       await native.setProperty('demuxer-cache-dir', directory.path);
     } catch (error) {
@@ -919,7 +917,7 @@ class _LocalPlayerController extends PlayerController {
     final src = await AudioSource.resolve(song, q, stale: stale);
     if (src == null || stale()) return;
     if (Platform.isAndroid) {
-      await _androidDiskCache;
+      await _androidAudio;
       if (stale()) return;
     }
     final attempt = _Attempt(song, src, start, play, token, urlToken);

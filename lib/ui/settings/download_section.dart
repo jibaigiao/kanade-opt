@@ -113,6 +113,12 @@ class _DownloadSectionState extends State<_DownloadSection> {
           hint: l.restoreDownloadsHint,
           onTap: _restoring ? null : _restoreDownloads,
         ),
+        _Item(
+          icon: Icons.folder_special_outlined,
+          title: l.importLocalSongs,
+          hint: l.importLocalHint,
+          onTap: () => Navigator.of(context).push(LocalSongsPage.route()),
+        ),
       ],
     );
   }

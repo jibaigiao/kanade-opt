@@ -94,12 +94,17 @@ class _RenderScaleSafeRepaintBoundary extends RenderProxyBox {
   /// parent [Transform.scale] animations can expand into that space without
   /// triggering a hard clip at the original layout boundary.
   @override
-  Rect get paintBounds => Rect.fromLTRB(
-        -_expansion.left,
-        -_expansion.top,
-        size.width + _expansion.right,
-        size.height + _expansion.bottom,
-      );
+  Rect get paintBounds {
+    final base = child == null
+        ? (Offset.zero & size)
+        : (Offset.zero & size).expandToInclude(child!.paintBounds);
+    return Rect.fromLTRB(
+      base.left - _expansion.left,
+      base.top - _expansion.top,
+      base.right + _expansion.right,
+      base.bottom + _expansion.bottom,
+    );
+  }
 }
 
 /// Represents a layer of multiple [LiquidGlass] shapes or
@@ -556,9 +561,46 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
   final _frostLayerHandle = LayerHandle<BackdropFilterLayer>();
   final _weightLayerHandle = LayerHandle<BackdropFilterLayer>();
   final _clipRectLayerHandle = LayerHandle<ClipRectLayer>();
+  final _clipRRectLayerHandle = LayerHandle<ClipRRectLayer>();
   final _clipPathLayerHandle = LayerHandle<ClipPathLayer>();
   final _frostClipLayerHandle = LayerHandle<ClipPathLayer>();
   final _frostRowsLayerHandle = LayerHandle<ClipPathLayer>();
+
+  /// Hardware-accelerated RRect fast-path for single rounded-rect / circular
+  /// shapes, avoiding Path allocation and ClipPath tessellation on Impeller.
+  RRect? _singleRRect(
+    List<(RenderLiquidGlassGeometry, GeometryCache, Matrix4)> shapes,
+  ) {
+    if (shapes.length != 1) return null;
+    final (ro, geometry, transform) = shapes[0];
+    if (!ro.attached || geometry.shapes.length != 1) return null;
+    final m = transform.storage;
+    if (m[1].abs() > 1e-6 ||
+        m[4].abs() > 1e-6 ||
+        m[3].abs() > 1e-6 ||
+        m[7].abs() > 1e-6 ||
+        m[0] <= 0 ||
+        m[5] <= 0 ||
+        (m[0] - m[5]).abs() > 1e-4) {
+      return null;
+    }
+    final s = geometry.shapes[0];
+    final rect = MatrixUtils.transformRect(transform, s.shapeBounds);
+    switch (s.rawShapeType) {
+      case RawShapeType.roundedRectangle
+          when s.rawCornerRadius == s.rawBottomCornerRadius:
+        final r = (s.rawCornerRadius * m[0]).clamp(0.0, rect.shortestSide / 2);
+        return RRect.fromRectAndRadius(rect, Radius.circular(r));
+      case RawShapeType.ellipse
+          when (rect.width - rect.height).abs() < 1e-3:
+        return RRect.fromRectAndRadius(
+          rect,
+          Radius.circular(rect.shortestSide / 2),
+        );
+      default:
+        return null;
+    }
+  }
 
   /// The union of [shapes]' paths in local coordinates.
   Path _shapePath(
@@ -763,24 +805,47 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
         ..backdropKey = shared || !sharedBackdrop ? backdropKey : null
         ..filter = _cachedBlur!;
 
-      _clipPathLayerHandle.layer = context.pushClipPath(
-        needsCompositing,
-        offset,
-        boundingBox,
-        _shapePath(shapes),
-        (context, offset) {
-          context.pushLayer(
-            blurLayer,
-            (context, offset) {
-              paintShapeContents(context, offset, shapes, insideGlass: true);
-            },
-            offset,
-          );
-        },
-        oldLayer: _clipPathLayerHandle.layer,
-      );
+      final singleRRect = _singleRRect(shapes);
+      if (singleRRect != null) {
+        _clipPathLayerHandle.layer = null;
+        _clipRRectLayerHandle.layer = context.pushClipRRect(
+          needsCompositing,
+          offset,
+          boundingBox,
+          singleRRect,
+          (context, offset) {
+            context.pushLayer(
+              blurLayer,
+              (context, offset) {
+                paintShapeContents(context, offset, shapes, insideGlass: true);
+              },
+              offset,
+            );
+          },
+          oldLayer: _clipRRectLayerHandle.layer,
+        );
+      } else {
+        _clipRRectLayerHandle.layer = null;
+        _clipPathLayerHandle.layer = context.pushClipPath(
+          needsCompositing,
+          offset,
+          boundingBox,
+          _shapePath(shapes),
+          (context, offset) {
+            context.pushLayer(
+              blurLayer,
+              (context, offset) {
+                paintShapeContents(context, offset, shapes, insideGlass: true);
+              },
+              offset,
+            );
+          },
+          oldLayer: _clipPathLayerHandle.layer,
+        );
+      }
     } else if (frostRows != null) {
       _blurLayerHandle.layer = null;
+      _clipRRectLayerHandle.layer = null;
       // Straight onto the backdrop, where the frost will read it.
       _clipPathLayerHandle.layer = context.pushClipPath(
         needsCompositing,
@@ -794,6 +859,7 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
       );
     } else {
       _blurLayerHandle.layer = null;
+      _clipRRectLayerHandle.layer = null;
       _clipPathLayerHandle.layer = null;
     }
 
@@ -1004,6 +1070,10 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
         );
         return;
       }
+    } else if (bounds.height > 120) {
+      // Skip expensive live saveLayer + Gaussian blur shadow passes while a
+      // large sheet/bar is actively morphing frame-by-frame.
+      return;
     }
     _drawShadows(canvas, bounds.shift(offset), geometry);
   }
@@ -1122,6 +1192,7 @@ class RenderLiquidGlassLayer extends LiquidGlassRenderObject
     _frostLayerHandle.layer = null;
     _weightLayerHandle.layer = null;
     _clipRectLayerHandle.layer = null;
+    _clipRRectLayerHandle.layer = null;
     _clipPathLayerHandle.layer = null;
     _frostClipLayerHandle.layer = null;
     _frostRowsLayerHandle.layer = null;

@@ -51,7 +51,13 @@ class _AppearanceSectionState extends State<_AppearanceSection> {
     final scheme = Theme.of(context).colorScheme;
     final locale = context.watch<LocaleController>().locale;
     final themeMode = context.watch<ThemeController>().mode;
+    final glassQuality = context.watch<GlassQualityController>();
     final lyric = context.watch<LyricSettings>();
+    String glassHint(GlassQuality q) => switch (q) {
+      GlassQuality.premium => l.glassQualityHighHint,
+      GlassQuality.standard => l.glassQualityLightHint,
+      GlassQuality.minimal => l.glassQualityMinimalHint,
+    };
     // 空字符串表示跟随系统
     final languageCodes = [
       '',
@@ -113,6 +119,23 @@ class _AppearanceSectionState extends State<_AppearanceSection> {
             child: _Value(languageText(locale?.languageCode ?? '')),
           ),
           onTap: () => _languageMenu.currentState?.open(),
+        ),
+        _SegmentedItem(
+          icon: Icons.auto_awesome_outlined,
+          title: l.glassQuality,
+          hint: glassHint(glassQuality.mode),
+          segments: [
+            for (final (q, text) in [
+              (GlassQuality.premium, l.glassQualityHigh),
+              (GlassQuality.standard, l.glassQualityLight),
+              (GlassQuality.minimal, l.glassQualityMinimal),
+            ])
+              _Segment(
+                selected: glassQuality.mode == q,
+                onTap: () => glassQuality.setMode(q),
+                child: Text(text, overflow: TextOverflow.ellipsis),
+              ),
+          ],
         ),
         _Item(
           icon: Icons.lyrics_outlined,
