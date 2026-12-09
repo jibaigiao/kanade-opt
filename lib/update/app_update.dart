@@ -11,7 +11,11 @@ import '../src/rust/api/types.dart';
 
 /// 软件更新的偏好和安装。版本清单、下载、校验在 Rust 侧（`rust/src/update.rs`）。
 abstract final class AppUpdate {
-  static const releasesUrl = 'https://github.com/LuckyLxi/kanade/releases';
+  static const _updateRepo = String.fromEnvironment(
+    'KANADE_UPDATE_REPO',
+    defaultValue: 'LuckyLxi/kanade',
+  );
+  static const releasesUrl = 'https://github.com/$_updateRepo/releases';
   static const _channel = MethodChannel('kanade/update');
 
   static Future<String> currentVersion() async =>

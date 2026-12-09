@@ -1652,4 +1652,113 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get floatingLyricsUnlock => '解锁悬浮歌词';
+
+  @override
+  String get glassQuality => '液态玻璃画质';
+
+  @override
+  String get glassQualityHigh => '高画质';
+
+  @override
+  String get glassQualityLight => '轻量透镜';
+
+  @override
+  String get glassQualityMinimal => '精简毛玻璃';
+
+  @override
+  String get glassQualityHighHint => '完整透镜折射与粘连融合，视觉效果最佳';
+
+  @override
+  String get glassQualityLightHint => '轻量着色器保留亮边质感，展开与滑动更顺滑';
+
+  @override
+  String get glassQualityMinimalHint => '纯毛玻璃模糊，零自定义着色器开销，最省电流畅';
+
+  @override
+  String get localSongs => '本地歌曲';
+
+  @override
+  String get localSongsEmpty => '还没有导入本地歌曲';
+
+  @override
+  String get importAction => '导入';
+
+  @override
+  String get importLocalSongs => '导入本地歌曲';
+
+  @override
+  String get importLocalHint => '导入手机或电脑里的音频文件与同名 LRC 歌词';
+
+  @override
+  String get importLocalFiles => '选择音频文件';
+
+  @override
+  String get importLocalFilesHint => '支持 FLAC、MP3、M4A、OGG、WAV，可同时多选 .lrc 歌词';
+
+  @override
+  String get importLocalFolder => '扫描文件夹';
+
+  @override
+  String get importLocalFolderHint => '批量扫描并导入所选文件夹内的全部本地音乐';
+
+  @override
+  String importLocalDone(int count) {
+    return '已导入 $count 首本地歌曲';
+  }
+
+  @override
+  String get importLocalNone => '没有找到可导入的新歌曲';
+
+  @override
+  String get removeLocalSong => '移除本地歌曲';
+
+  @override
+  String get removeAction => '移除';
+
+  @override
+  String removeLocalSongConfirm(String name) {
+    return '从列表中移除「$name」？不会删除设备上的原音频文件。';
+  }
+
+  @override
+  String get importAlsoLike => '同时加入「我喜欢」';
+
+  @override
+  String get importAlsoLikeHint => '导入完成后直接收藏到「我喜欢」列表顶部';
+
+  @override
+  String importLocalLikedDone(int count) {
+    return '已导入并加入「我喜欢」（$count 首）';
+  }
+
+  @override
+  String get importToLikedTooltip => '导入本地歌曲到我喜欢';
+
+  @override
+  String get localOnlyLikedPlaylist => '本地歌曲仅支持加入「我喜欢」，无法同步到云端歌单';
+
+  @override
+  String get localAlreadyOnDevice => '本地歌曲已在设备上，无需下载';
+
+  @override
+  String get likeAllLocal => '全部加入我喜欢';
+
+  @override
+  String get allInLiked => '已全部喜欢';
+
+  @override
+  String addedLocalToLiked(int count) {
+    return '已将 $count 首本地歌曲加入「我喜欢」';
+  }
+
+  @override
+  String get pickImportedLocalSongs => '从已导入的本地歌曲选择';
+
+  @override
+  String pickImportedLocalSongsHint(int count) {
+    return '已有 $count 首未加入「我喜欢」，可勾选批量加入';
+  }
+
+  @override
+  String get likedSongsEmpty => '「我喜欢」还没有歌曲';
 }

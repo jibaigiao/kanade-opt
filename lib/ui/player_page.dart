@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 import 'dart:ui' show ImageFilter, lerpDouble;
@@ -33,6 +34,7 @@ import 'song_action_sheet.dart';
 import 'song_actions.dart';
 import 'theme.dart';
 import 'toast.dart';
+import 'transition_snapshot.dart';
 import 'widgets.dart';
 
 part 'player_queue_panel.dart';
@@ -62,16 +64,19 @@ class PlayerPage extends StatefulWidget {
   static Route<void> route({PlayerBarAnchor? anchor, bool showQueue = false}) =>
       PlayerRoute(anchor: anchor, showQueue: showQueue);
 
-  /// Windows 首次转场前准备背景和封面投影的 GPU 绘制程序。
+  /// 首次转场前准备背景和封面投影的 GPU 绘制程序。
   static Future<void> warmUp() async {
     await warmUpPlayerBackground();
     await loadCoverShadow();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final pixelRatio =
-        ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
+    final windows = Platform.isWindows;
+    final pixelRatio = windows
+        ? ui.PlatformDispatcher.instance.views.first.devicePixelRatio
+        : 0.1;
     canvas.scale(pixelRatio);
-    // 转场里封面会被裁剪、半透明合成，这些组合在 Skia 上各编一次，一起预热
+    // 转场里封面会被裁剪、半透明合成，这些组合各编一次，一起预热；
+    // Android (Impeller) 用小画布完成管线编译即可，不做几 MB 的整屏回读
     for (final layer in [false, true]) {
       if (layer) {
         canvas.clipRRect(
@@ -97,7 +102,7 @@ class PlayerPage extends StatefulWidget {
     }
     final picture = recorder.endRecording();
     try {
-      final extent = (600 * pixelRatio).ceil();
+      final extent = max(64, (600 * pixelRatio).ceil());
       final image = picture.toImageSync(extent, extent);
       try {
         await image.toByteData();
@@ -123,11 +128,18 @@ class _PlayerPageState extends State<PlayerPage>
 
   /// 窄屏翻页的进度：0 是主页面，1 是 [_side] 那一页（队列在下面、歌词在右边、歌曲信息在左边）。
   /// 拖动时手指直接改它，封面、歌名、控件、面板的位置都由它算出来。
-  late final AnimationController _page = AnimationController(
-    vsync: this,
-    value: widget.showQueue ? 1 : 0,
-  )..addStatusListener((_) => setState(() {}));
+  late final AnimationController _page =
+      AnimationController(vsync: this, value: widget.showQueue ? 1 : 0)
+        ..addListener(_syncPageSliding)
+        ..addStatusListener((_) => setState(() {}));
+  final _pageSliding = ValueNotifier(false);
   late _Panel _side = widget.showQueue ? _Panel.queue : _Panel.lyrics;
+
+  void _syncPageSliding() {
+    final v = _page.value;
+    final sliding = v > 0 && v < 1;
+    if (_pageSliding.value != sliding) _pageSliding.value = sliding;
+  }
 
   /// 窄屏内容区的大小，翻页时手指位移按它换算成进度。
   Size _area = Size.zero;
@@ -135,12 +147,62 @@ class _PlayerPageState extends State<PlayerPage>
   /// 窄屏封面歌名那一块的高度，也就是控件顶边的位置。
   double _headerHeight = 0;
 
+  /// 展开动画停稳后在空闲帧提前把歌词组件在后台搭好排好（Offstage），左滑切歌词时零冷启动卡顿。
+  bool _lyricsWarm = false;
+  bool _warmScheduled = false;
+  PlayerMorph? _watchedMorph;
+  String? _pendingPrecacheCover;
+  Song? _pendingSingerSong;
+
   List<Color> get _palette => _art?.palette ?? fallbackPalette;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final morph = PlayerMorph.maybeOf(context);
+    if (morph != _watchedMorph) {
+      _watchedMorph?.motion.removeListener(_onMorphProgress);
+      _watchedMorph = morph;
+      _watchedMorph?.motion.addListener(_onMorphProgress);
+    }
+    _checkMorphSettled();
+  }
+
+  bool get _isMorphInFlight {
+    final m = _watchedMorph;
+    return m != null && m.progress < 1;
+  }
+
+  void _onMorphProgress() {
+    if (!_isMorphInFlight) _checkMorphSettled();
+  }
+
+  void _checkMorphSettled() {
+    if (_isMorphInFlight || _warmScheduled) return;
+    _warmScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _warmScheduled = false;
+      if (!mounted || _isMorphInFlight) return;
+      if (_pendingPrecacheCover != null) {
+        _pendingPrecacheCover = null;
+        unawaited(_precacheQueueCovers());
+      }
+      if (_pendingSingerSong case final s?) {
+        _pendingSingerSong = null;
+        _prefetchSingersNow(s);
+      }
+      if (!_lyricsWarm) setState(() => _lyricsWarm = true);
+    });
+  }
 
   void _loadArt(String url) {
     if (url == _artUrl) return;
     _artUrl = url;
-    unawaited(_precacheQueueCovers());
+    if (_isMorphInFlight) {
+      _pendingPrecacheCover = url;
+    } else {
+      unawaited(_precacheQueueCovers());
+    }
     if (url.isEmpty) return;
     // 迷你播放器一般已经预取好了，第一帧直接用
     final cached = cachedCoverArt(url);
@@ -162,15 +224,24 @@ class _PlayerPageState extends State<PlayerPage>
     final songs = p.queue.skip(max(0, p.index - 1)).take(24).toList();
     for (final s in songs) {
       // 换歌后会从新的位置重新来一遍，这一遍不用接着做
-      if (!mounted || p.current != song) return;
+      if (!mounted || p.current != song || _isMorphInFlight) return;
       await precacheImage(queueCover(context, s), context, onError: (_, _) {});
     }
   }
 
   String? _singersOf;
 
-  /// 点歌手名进去时粉丝数和关注状态多半已经取好，那一栏不用等着淡入。
+  /// 点歌手名进去时粉丝数和关注状态多半已经取好，那一栏不用等着淡入；转场期间延后到停稳再发请求。
   void _prefetchSingers(Song song) {
+    if (song.mid == _singersOf) return;
+    if (_isMorphInFlight) {
+      _pendingSingerSong = song;
+      return;
+    }
+    _prefetchSingersNow(song);
+  }
+
+  void _prefetchSingersNow(Song song) {
     if (song.mid == _singersOf) return;
     _singersOf = song.mid;
     // 在 build 里调用，不能用 context.read
@@ -193,8 +264,10 @@ class _PlayerPageState extends State<PlayerPage>
 
   @override
   void dispose() {
+    _watchedMorph?.motion.removeListener(_onMorphProgress);
     _keepAwake(false);
     _page.dispose();
+    _pageSliding.dispose();
     super.dispose();
   }
 
@@ -210,7 +283,9 @@ class _PlayerPageState extends State<PlayerPage>
 
   void _pageDragStart(_Panel side) {
     _page.stop();
-    _side = side;
+    if (_side != side) {
+      setState(() => _side = side);
+    }
   }
 
   /// [delta] 是手指沿翻页方向的位移（队列看竖直、歌词看水平），往主页面那边为正。
@@ -341,7 +416,15 @@ class _PlayerPageState extends State<PlayerPage>
       body: Stack(
         fit: StackFit.expand,
         children: [
-          PlayerBackground(art: _art, animate: p.playing),
+          // 窄屏左右滑动切换封面页与歌词页途中暂时冻住全屏流动背景着色器，把整块 GPU 算力留给翻页动画
+          ValueListenableBuilder<bool>(
+            valueListenable: _pageSliding,
+            child: PlayerBackground(art: _art, animate: p.playing),
+            builder: (_, sliding, bg) => _SlideSnapshot(
+              snap: sliding && ui.ImageFilter.isShaderFilterSupported,
+              child: bg!,
+            ),
+          ),
           // 背景每帧都在动，前景单独一层，避免跟着重绘
           RepaintBoundary(
             child: SafeArea(
@@ -379,31 +462,40 @@ class _PlayerPageState extends State<PlayerPage>
   /// 封面和歌名按进度缩进左上角。
   Widget _narrow(PlayerController p, Song song, String cover) {
     const small = 60.0;
-    // 主页面停稳时不建面板；从队列列表往下拉回来、手指还没松开时要留着，松手要靠它
-    final panel = _page.isDismissed && !_listPull
+    final hidePanel = _page.isDismissed && !_listPull;
+    // 歌词页在主页面停稳后留作 Offstage 预热（不绘制、不占显存，但切歌词第一帧免掉整棵歌词树构建和排版）；
+    // 队列和歌曲信息页只在翻开时建。
+    final keepWarmLyrics = hidePanel && _lyricsWarm && _side == _Panel.lyrics;
+    final panel = hidePanel && !keepWarmLyrics
         ? null
-        : RepaintBoundary(
-            child: switch (_side) {
-              _Panel.lyrics => const LyricView(key: ValueKey('lyrics')),
-              // 歌曲信息页不弹窗，里面的加载动画照旧跟着封面变色
-              _Panel.detail => Theme(
-                key: const ValueKey('detail'),
-                data: _art?.theme ?? _fallbackCoverTheme,
-                child: const SongDetailView(),
-              ),
-              _Panel.queue => _QueuePanel(
-                key: const ValueKey('queue'),
-                onPullStart: () {
-                  _listPull = true;
-                  _pageDragStart(_Panel.queue);
+        : Offstage(
+            offstage: hidePanel,
+            child: TickerMode(
+              enabled: !hidePanel,
+              child: RepaintBoundary(
+                child: switch (_side) {
+                  _Panel.lyrics => const LyricView(key: ValueKey('lyrics')),
+                  // 歌曲信息页不弹窗，里面的加载动画照旧跟着封面变色
+                  _Panel.detail => Theme(
+                    key: const ValueKey('detail'),
+                    data: _art?.theme ?? _fallbackCoverTheme,
+                    child: const SongDetailView(),
+                  ),
+                  _Panel.queue => _QueuePanel(
+                    key: const ValueKey('queue'),
+                    onPullStart: () {
+                      _listPull = true;
+                      _pageDragStart(_Panel.queue);
+                    },
+                    onPull: _pageDragUpdate,
+                    onPullEnd: (v) {
+                      setState(() => _listPull = false);
+                      _pageDragEnd(v);
+                    },
+                  ),
                 },
-                onPull: _pageDragUpdate,
-                onPullEnd: (v) {
-                  setState(() => _listPull = false);
-                  _pageDragEnd(v);
-                },
               ),
-            },
+            ),
           );
     final controls = RepaintBoundary(
       child: Padding(
@@ -418,6 +510,8 @@ class _PlayerPageState extends State<PlayerPage>
           animation: _page,
           builder: (context, _) {
             final t = _page.value;
+            final sliding =
+                t > 0 && t < 1 && ui.ImageFilter.isShaderFilterSupported;
             // 整页翻走的距离：队列竖着翻一屏，歌词往左、歌曲信息往右横着翻一屏
             final shift = switch (_side) {
               _Panel.queue => Offset(0, area.maxHeight),
@@ -431,7 +525,7 @@ class _PlayerPageState extends State<PlayerPage>
                     top: small + 16,
                     child: Transform.translate(
                       offset: shift * (1 - t),
-                      child: panel,
+                      child: _SlideSnapshot(snap: sliding, child: panel),
                     ),
                   ),
                 // 从下往上排：控件先画，封面歌名盖在上面
@@ -443,7 +537,7 @@ class _PlayerPageState extends State<PlayerPage>
                       clipper: _ClipAbove(() => small + 16 - _headerHeight),
                       child: Transform.translate(
                         offset: -shift * t,
-                        child: controls,
+                        child: _SlideSnapshot(snap: sliding, child: controls),
                       ),
                     ),
                     Expanded(
@@ -631,6 +725,54 @@ class _AutoHideCursorState extends State<_AutoHideCursor> {
   }
 }
 
+/// 窄屏左右/上下翻面板途中（0 < t < 1）在 Impeller 上把控件区与歌词/队列面板暂时冻成纹理平移，
+/// 省掉滑动每帧重复执行歌词的 `ShaderMask` (`saveLayer`) 和十几行高斯模糊滤镜。
+class _SlideSnapshot extends StatefulWidget {
+  const _SlideSnapshot({required this.snap, required this.child});
+
+  final bool snap;
+  final Widget child;
+
+  @override
+  State<_SlideSnapshot> createState() => _SlideSnapshotState();
+}
+
+class _SlideSnapshotState extends State<_SlideSnapshot> {
+  final _snapshot = SnapshotController();
+
+  void _sync() {
+    if (widget.snap == _snapshot.allowSnapshotting) return;
+    if (widget.snap) _snapshot.clear();
+    _snapshot.allowSnapshotting = widget.snap;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_SlideSnapshot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _snapshot.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SnapshotWidget(
+    controller: _snapshot,
+    mode: SnapshotMode.permissive,
+    painter: const LowQualitySnapshotPainter(),
+    child: widget.child,
+  );
+}
+
 /// 只露出 [top] 以下的部分，[top] 用本地坐标、每次画的时候现取（要等排版完才知道）。
 class _ClipAbove extends CustomClipper<Rect> {
   _ClipAbove(this.top);
@@ -731,42 +873,76 @@ class _TitleRow extends StatelessWidget {
     final p = context.watch<PlayerController>();
     final l = AppLocalizations.of(context);
     final error = p.error;
+    final inBetween = t > 0 && t < 1;
+    final titleScale = inBetween ? lerpDouble(1.0, 17 / 22, t)! : 1.0;
+    final subScale = inBetween ? lerpDouble(1.0, 14 / 18, t)! : 1.0;
     return Row(
       children: [
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              DefaultTextStyle(
-                style: TextStyle(
-                  fontSize: lerpDouble(22, 17, t),
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
-                ),
-                child: Marquee(song.name),
-              ),
-              const SizedBox(height: 2),
-              GestureDetector(
-                onTap: () => openSinger(context, song),
-                child: DefaultTextStyle(
-                  style: TextStyle(
-                    fontSize: lerpDouble(18, 14, t),
-                    fontWeight: FontWeight.w500,
-                    color: error != null
-                        ? const Color(0xFFFF9A9A)
-                        : Colors.white60,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              Widget scaledLine({
+                required double scale,
+                required Widget child,
+              }) {
+                if (scale == 1.0) return child;
+                return Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  widthFactor: 1,
+                  child: Transform.scale(
+                    scale: scale,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SizedBox(
+                      width: box.maxWidth / scale,
+                      child: child,
+                    ),
                   ),
-                  child: Text(
-                    error != null
-                        ? playerErrorText(l, error)
-                        : singerNames(song),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  // 滑动途中固定字号靠 GPU 缩放，避免每帧生成几十个小数号字形把中日文字形纹理刷爆；
+                  // 停在两端（0 / 1）时仍按精确字号直接绘制。
+                  scaledLine(
+                    scale: titleScale,
+                    child: DefaultTextStyle(
+                      style: TextStyle(
+                        fontSize: t >= 1 ? 17 : 22,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                      child: Marquee(song.name),
+                    ),
                   ),
-                ),
-              ),
-            ],
+                  const SizedBox(height: 2),
+                  GestureDetector(
+                    onTap: () => openSinger(context, song),
+                    child: scaledLine(
+                      scale: subScale,
+                      child: DefaultTextStyle(
+                        style: TextStyle(
+                          fontSize: t >= 1 ? 14 : 18,
+                          fontWeight: FontWeight.w500,
+                          color: error != null
+                              ? const Color(0xFFFF9A9A)
+                              : Colors.white60,
+                        ),
+                        child: Text(
+                          error != null
+                              ? playerErrorText(l, error)
+                              : singerNames(song),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
         const SizedBox(width: 8),

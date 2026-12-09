@@ -337,11 +337,12 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
                   opacity: growing ? 0 : 1,
                   child: PlayerBarGrowth.pin(content),
                 );
+                final glassQuality = KanadeGlass.qualityOf(context);
                 if (!widget.grouped) {
                   return GlassContainer(
                     useOwnLayer: true,
                     settings: KanadeGlass.navigationSettings(context),
-                    quality: KanadeGlass.navigationQuality,
+                    quality: glassQuality,
                     shape: shape,
                     clipBehavior: Clip.antiAlias,
                     child: inner,
@@ -355,7 +356,7 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
                   builder: (_, hidden, inner) => hidden && !growing
                       ? inner!
                       : GlassContainer(
-                          quality: KanadeGlass.navigationQuality,
+                          quality: glassQuality,
                           shape: shape,
                           clipBehavior: Clip.antiAlias,
                           child: inner,
@@ -381,9 +382,12 @@ class _MiniPlayerState extends State<MiniPlayer> with TickerProviderStateMixin {
           );
         },
       ),
-      builder: (_, bar) => Opacity(
-        opacity: _anchor.hidden.value && _anchor.growing.value == null ? 0 : 1,
-        child: bar,
+      builder: (_, bar) => Visibility(
+        visible: !_anchor.hidden.value || _anchor.growing.value != null,
+        maintainSize: true,
+        maintainAnimation: true,
+        maintainState: true,
+        child: bar!,
       ),
     );
   }

@@ -242,8 +242,10 @@ class _HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     final destinations = _destinations(AppLocalizations.of(context));
     final body = _TabSwitcher(
       index: _tab,
-      // 手机布局下面压着玻璃导航栏，滑动时每帧重画两整页太重，改成挪快照
+      // 手机布局下面压着玻璃导航栏，滑动时每帧重画两整页太重，改成挪快照；
+      // 打开/收起全屏播放页途中也把当前页冻成快照，避免转场每帧重画底下整页列表与封面。
       snapshot: !wide,
+      freezeActive: !wide ? MiniPlayer.anchor.transitioning : null,
       children: [
         _tabNavigator(0, const DiscoverPage()),
         _tabNavigator(1, const SearchPage()),
@@ -322,6 +324,7 @@ class _HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       );
     } else {
       final safeBottom = MediaQuery.paddingOf(context).bottom;
+      final screenHeight = MediaQuery.sizeOf(context).height;
       // 二级页面里导航栏和播放条融成一块，落到底部变成胶囊
       final navSpace = _nested ? 8.0 : MobileChrome.navHeight;
       final inset =
@@ -338,6 +341,10 @@ class _HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                   : inset + 4),
         ),
       );
+      final bandTop = MobileChrome.bandTopOf(
+        screenHeight: screenHeight,
+        safeBottom: safeBottom,
+      );
       final chrome = MobileChrome(
         motion: _chrome,
         tab: _tab,
@@ -345,6 +352,7 @@ class _HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
         onSelect: _select,
         nested: _nested,
         hasSong: hasSong,
+        bandTop: bandTop,
         onExpand: () => setState(() => _chrome.collapsed = false),
       );
       content = Material(
@@ -364,7 +372,13 @@ class _HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                 ),
               ),
               // 空白处点不中，手势会落到下面的页面
-              Positioned.fill(child: chrome),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: bandTop,
+                bottom: 0,
+                child: chrome,
+              ),
             ],
           ),
         ),
@@ -403,6 +417,7 @@ class _TabSwitcher extends StatefulWidget {
   const _TabSwitcher({
     required this.index,
     required this.snapshot,
+    this.freezeActive,
     required this.children,
   });
 
@@ -410,6 +425,9 @@ class _TabSwitcher extends StatefulWidget {
 
   /// 滑动期间滑走的页面画成一张快照来挪，它里面的小动画这 0.3 秒停住。
   final bool snapshot;
+
+  /// 为 true 时连当前显示的页面也暂时冻成快照（如全屏播放页展开/收起转场期间）。
+  final ValueListenable<bool>? freezeActive;
   final List<Widget> children;
 
   @override
@@ -456,15 +474,17 @@ class _TabSwitcherState extends State<_TabSwitcher>
     final to = widget.index;
     return ClipRect(
       child: AnimatedBuilder(
-        animation: _slide,
+        animation: Listenable.merge([_slide, widget.freezeActive]),
         builder: (context, _) {
           final moving = _slide.isAnimating;
+          final freezeCurrent = widget.freezeActive?.value ?? false;
           final t = Curves.easeOutCubic.transform(_slide.value);
           final dir = to > _from ? 1.0 : -1.0;
-          // 只给滑走的页面拍快照。滑进来的页面刚显示，图片加载完、淡入开始都发生在这 0.3 秒里，
-          // 拍成快照就要等滑完才一下子冒出来
+          // 切标签时只给滑走的页面拍快照；上层全屏播放页正在展开/收起时也把当前页冻成快照省掉重绘
           for (final (i, s) in _snapshots.indexed) {
-            s.allowSnapshotting = widget.snapshot && moving && i != to;
+            s.allowSnapshotting =
+                widget.snapshot &&
+                ((moving && i != to) || (freezeCurrent && i == to));
           }
           return Stack(
             fit: StackFit.expand,

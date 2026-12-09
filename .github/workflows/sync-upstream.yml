@@ -1,0 +1,160 @@
+name: Sync Upstream & Auto-Optimize
+
+# 每 6 小时自动检测上游 LuckyLxi/kanade 更新，自动将优化补丁变基到最新上游代码；
+# 若上游发布了新的 v* 版本（或手动勾选 force_release），自动编译发布优化版 APK / Windows 安装包并更新 App 内更新清单
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "即使当前版本已发布过，也重新编译并刷新 Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.sync.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Rebase optimizations onto latest upstream
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REPO: "LuckyLxi/kanade"
+          EVENT_NAME: ${{ github.event_name }}
+          FORCE_RELEASE: ${{ inputs.force_release || 'false' }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" 2>/dev/null || true
+          git fetch upstream main --tags --force
+
+          LATEST_TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq '.tag_name // empty' || true)
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n1)
+          fi
+          echo "Latest upstream tag: ${LATEST_TAG:-none}"
+
+          HAS_RELEASE="false"
+          if [ -n "$LATEST_TAG" ] && gh release view "$LATEST_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            HAS_RELEASE="true"
+          fi
+          NEEDS_RELEASE="false"
+          if [ -n "$LATEST_TAG" ] && { [ "$HAS_RELEASE" = "false" ] || [ "$FORCE_RELEASE" = "true" ]; }; then
+            NEEDS_RELEASE="true"
+          fi
+
+          # 辅助函数：尝试变基到指定目标；若仅生成式本地化文件 app_localizations*.dart 冲突则自动放行（构建时由 flutter gen-l10n 重新生成）
+          try_rebase() {
+            local target="$1"
+            local base
+            base=$(git merge-base HEAD "$target")
+            if git rebase -X patience --onto "$target" "$base" HEAD; then
+              return 0
+            fi
+            while true; do
+              local conflicts non_l10n
+              conflicts=$(git diff --name-only --diff-filter=U || true)
+              if [ -z "$conflicts" ]; then
+                break
+              fi
+              non_l10n=$(printf '%s\n' "$conflicts" | grep -vE '^lib/l10n/app_localizations(_[a-z]+)?\.dart$' || true)
+              if [ -n "$non_l10n" ]; then
+                LAST_CONFLICTS=$(printf '%s' "$conflicts" | tr '\n' ' ')
+                git rebase --abort || true
+                return 1
+              fi
+              git checkout --ours -- lib/l10n/app_localizations*.dart
+              git add lib/l10n/app_localizations*.dart
+              if GIT_EDITOR=true git rebase --continue; then
+                return 0
+              fi
+            done
+            return 0
+          }
+
+          LAST_CONFLICTS=""
+          UPSTREAM_SHA=$(git rev-parse --short upstream/main)
+          REBASED_OK="true"
+
+          if ! git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Detected new upstream commits (-> $UPSTREAM_SHA), rebasing optimization commits..."
+            if try_rebase "upstream/main"; then
+              git push origin HEAD:main --force-with-lease
+            else
+              REBASED_OK="false"
+              # 若上游刚发了新版本 Tag，而 Tag 之后的 main 开发提交有冲突，优先尝试直接变基到该新版本 Tag 以保证新版本及时构建发布
+              if [ "$NEEDS_RELEASE" = "true" ] && git rev-parse "$LATEST_TAG" >/dev/null 2>&1; then
+                if ! git merge-base --is-ancestor "$LATEST_TAG" HEAD && try_rebase "$LATEST_TAG"; then
+                  echo "Rebased cleanly onto release tag $LATEST_TAG."
+                  git push origin HEAD:main --force-with-lease
+                  REBASED_OK="true"
+                fi
+              fi
+            fi
+          else
+            echo "main already includes latest upstream/main ($UPSTREAM_SHA)."
+          fi
+
+          # 变基成功时，自动关闭之前因冲突创建的 [Upstream Sync] Issue
+          if [ "$REBASED_OK" = "true" ]; then
+            OPEN_ISSUE=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "[Upstream Sync] in:title" --json number --jq '.[0].number // empty' || true)
+            if [ -n "$OPEN_ISSUE" ]; then
+              gh issue close "$OPEN_ISSUE" --repo "$GITHUB_REPOSITORY" --comment "已成功同步至最新上游 \`${UPSTREAM_SHA}\`，自动关闭此冲突提醒。" || true
+            fi
+          else
+            EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "[Upstream Sync] in:title" --json number,title,body --jq '.[0] // empty' || true)
+            BODY="自动同步上游 \`${UPSTREAM_REPO}@${UPSTREAM_SHA}\` 时在以下文件发生变基冲突，待人工合并一次：\n\n\`${LAST_CONFLICTS}\`\n\nWorkflow Run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            if [ -n "$EXISTING" ]; then
+              NUM=$(printf '%s' "$EXISTING" | jq -r '.number')
+              # 同一个 UPSTREAM_SHA 只记录一次，避免每 6 小时定时任务重复刷评论
+              if ! printf '%s' "$EXISTING" | jq -r '(.title + "\n" + .body)' | grep -qF "$UPSTREAM_SHA"; then
+                gh issue edit "$NUM" --repo "$GITHUB_REPOSITORY" --title "[Upstream Sync] 变基冲突 (${UPSTREAM_SHA})" || true
+                gh issue comment "$NUM" --repo "$GITHUB_REPOSITORY" --body "$BODY" || true
+              fi
+            else
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "[Upstream Sync] 变基冲突 (${UPSTREAM_SHA})" --body "$BODY" || true
+            fi
+
+            # 若最新正式版早已构建发布、仅上游未发版的日常开发提交冲突：定时任务仅保留 Issue 提醒并正常退出（不标红刷失败通知）；
+            # 若确实有新版本待发或用户手动触发，则报错提醒
+            if [ "$NEEDS_RELEASE" = "false" ] && [ "$EVENT_NAME" = "schedule" ]; then
+              echo "::warning::上游未发版开发提交 ${UPSTREAM_SHA} 存在变基冲突（已记录在 Issue），当前最新正式版 ${LATEST_TAG:-none} 已发布，跳过本次定时同步。"
+              echo "release_tag=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Rebase onto upstream/main ($UPSTREAM_SHA) conflicted in: $LAST_CONFLICTS"
+            exit 1
+          fi
+
+          if [ "$NEEDS_RELEASE" = "true" ]; then
+            echo "Preparing optimized release for $LATEST_TAG..."
+            git tag -f "$LATEST_TAG" HEAD
+            git push origin "refs/tags/${LATEST_TAG}" --force
+            echo "release_tag=$LATEST_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release ${LATEST_TAG:-none} already published."
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    needs: sync
+    if: needs.sync.outputs.release_tag != ''
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.sync.outputs.release_tag }}
+    secrets: inherit

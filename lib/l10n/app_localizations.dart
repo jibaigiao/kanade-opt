@@ -3,7 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show GlobalMaterialLocalizations;
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart' as intl;
 
 import 'app_localizations_en.dart';
@@ -79,7 +79,8 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegates.
+  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
+  /// and GlobalWidgetsLocalizations.delegate.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,7 +88,9 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        ...GlobalMaterialLocalizations.delegates,
+        GlobalMaterialLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -3119,6 +3122,204 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'解锁悬浮歌词'**
   String get floatingLyricsUnlock;
+
+  /// No description provided for @glassQuality.
+  ///
+  /// In zh, this message translates to:
+  /// **'液态玻璃画质'**
+  String get glassQuality;
+
+  /// No description provided for @glassQualityHigh.
+  ///
+  /// In zh, this message translates to:
+  /// **'高画质'**
+  String get glassQualityHigh;
+
+  /// No description provided for @glassQualityLight.
+  ///
+  /// In zh, this message translates to:
+  /// **'轻量透镜'**
+  String get glassQualityLight;
+
+  /// No description provided for @glassQualityMinimal.
+  ///
+  /// In zh, this message translates to:
+  /// **'精简毛玻璃'**
+  String get glassQualityMinimal;
+
+  /// No description provided for @glassQualityHighHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'完整透镜折射与粘连融合，视觉效果最佳'**
+  String get glassQualityHighHint;
+
+  /// No description provided for @glassQualityLightHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'轻量着色器保留亮边质感，展开与滑动更顺滑'**
+  String get glassQualityLightHint;
+
+  /// No description provided for @glassQualityMinimalHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'纯毛玻璃模糊，零自定义着色器开销，最省电流畅'**
+  String get glassQualityMinimalHint;
+
+  /// No description provided for @localSongs.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地歌曲'**
+  String get localSongs;
+
+  /// No description provided for @localSongsEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有导入本地歌曲'**
+  String get localSongsEmpty;
+
+  /// No description provided for @importAction.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入'**
+  String get importAction;
+
+  /// No description provided for @importLocalSongs.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入本地歌曲'**
+  String get importLocalSongs;
+
+  /// No description provided for @importLocalHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入手机或电脑里的音频文件与同名 LRC 歌词'**
+  String get importLocalHint;
+
+  /// No description provided for @importLocalFiles.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择音频文件'**
+  String get importLocalFiles;
+
+  /// No description provided for @importLocalFilesHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'支持 FLAC、MP3、M4A、OGG、WAV，可同时多选 .lrc 歌词'**
+  String get importLocalFilesHint;
+
+  /// No description provided for @importLocalFolder.
+  ///
+  /// In zh, this message translates to:
+  /// **'扫描文件夹'**
+  String get importLocalFolder;
+
+  /// No description provided for @importLocalFolderHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'批量扫描并导入所选文件夹内的全部本地音乐'**
+  String get importLocalFolderHint;
+
+  /// No description provided for @importLocalDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已导入 {count} 首本地歌曲'**
+  String importLocalDone(int count);
+
+  /// No description provided for @importLocalNone.
+  ///
+  /// In zh, this message translates to:
+  /// **'没有找到可导入的新歌曲'**
+  String get importLocalNone;
+
+  /// No description provided for @removeLocalSong.
+  ///
+  /// In zh, this message translates to:
+  /// **'移除本地歌曲'**
+  String get removeLocalSong;
+
+  /// No description provided for @removeAction.
+  ///
+  /// In zh, this message translates to:
+  /// **'移除'**
+  String get removeAction;
+
+  /// No description provided for @removeLocalSongConfirm.
+  ///
+  /// In zh, this message translates to:
+  /// **'从列表中移除「{name}」？不会删除设备上的原音频文件。'**
+  String removeLocalSongConfirm(String name);
+
+  /// No description provided for @importAlsoLike.
+  ///
+  /// In zh, this message translates to:
+  /// **'同时加入「我喜欢」'**
+  String get importAlsoLike;
+
+  /// No description provided for @importAlsoLikeHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入完成后直接收藏到「我喜欢」列表顶部'**
+  String get importAlsoLikeHint;
+
+  /// No description provided for @importLocalLikedDone.
+  ///
+  /// In zh, this message translates to:
+  /// **'已导入并加入「我喜欢」（{count} 首）'**
+  String importLocalLikedDone(int count);
+
+  /// No description provided for @importToLikedTooltip.
+  ///
+  /// In zh, this message translates to:
+  /// **'导入本地歌曲到我喜欢'**
+  String get importToLikedTooltip;
+
+  /// No description provided for @localOnlyLikedPlaylist.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地歌曲仅支持加入「我喜欢」，无法同步到云端歌单'**
+  String get localOnlyLikedPlaylist;
+
+  /// No description provided for @localAlreadyOnDevice.
+  ///
+  /// In zh, this message translates to:
+  /// **'本地歌曲已在设备上，无需下载'**
+  String get localAlreadyOnDevice;
+
+  /// No description provided for @likeAllLocal.
+  ///
+  /// In zh, this message translates to:
+  /// **'全部加入我喜欢'**
+  String get likeAllLocal;
+
+  /// No description provided for @allInLiked.
+  ///
+  /// In zh, this message translates to:
+  /// **'已全部喜欢'**
+  String get allInLiked;
+
+  /// No description provided for @addedLocalToLiked.
+  ///
+  /// In zh, this message translates to:
+  /// **'已将 {count} 首本地歌曲加入「我喜欢」'**
+  String addedLocalToLiked(int count);
+
+  /// No description provided for @pickImportedLocalSongs.
+  ///
+  /// In zh, this message translates to:
+  /// **'从已导入的本地歌曲选择'**
+  String get pickImportedLocalSongs;
+
+  /// No description provided for @pickImportedLocalSongsHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'已有 {count} 首未加入「我喜欢」，可勾选批量加入'**
+  String pickImportedLocalSongsHint(int count);
+
+  /// No description provided for @likedSongsEmpty.
+  ///
+  /// In zh, this message translates to:
+  /// **'「我喜欢」还没有歌曲'**
+  String get likedSongsEmpty;
 }
 
 class _AppLocalizationsDelegate

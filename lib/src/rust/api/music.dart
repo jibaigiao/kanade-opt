@@ -189,6 +189,15 @@ bool downloadWaitingForWifi() =>
 Future<int> restoreDownloads() =>
     RustLib.instance.api.crateApiMusicRestoreDownloads();
 
+/// 手动导入选中的本地音频文件或文件夹扫描结果，返回新增首数。
+Future<int> importLocalSongs({required List<String> entries}) =>
+    switch (RustLib.instance.api) {
+      final RustLibApiImpl impl => impl.crateApiMusicImportLocalSongs(
+        entries: entries,
+      ),
+      _ => Future.value(0),
+    };
+
 /// 下载进度和状态变化。
 Stream<DownloadEvent> watchDownloads() =>
     RustLib.instance.api.crateApiMusicWatchDownloads();

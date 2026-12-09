@@ -1,10 +1,21 @@
 name: Release
 
-# 推送 v 开头的 tag（如 v1.2.0、v1.3.0-beta.1）时自动构建并发布
+# 推送 v 开头的 tag、手动触发、或由 sync-upstream 自动同步工作流调用时构建并发布优化版
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布的版本号 Tag（例如 v1.0.2）"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -15,8 +26,13 @@ env:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      KANADE_UPDATE_REPO: ${{ github.repository }}
+      KANADE_UPDATE_PUBLIC_KEY: ${{ vars.KANADE_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: subosito/flutter-action@v2
         with:
@@ -28,15 +44,19 @@ jobs:
         id: ver
         shell: bash
         run: |
-          tag="${GITHUB_REF_NAME}"
+          tag="${{ inputs.tag || github.ref_name }}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          # v1.2.3-beta.1 -> 1.2.3-beta.1
           echo "name=${tag#v}" >> "$GITHUB_OUTPUT"
 
       - run: flutter pub get
+      - run: flutter gen-l10n
 
       - name: Build Windows
-        run: flutter build windows --release --build-name=${{ steps.ver.outputs.name }} --build-number=${{ github.run_number }}
+        run: >-
+          flutter build windows --release
+          --build-name=${{ steps.ver.outputs.name }}
+          --build-number=${{ github.run_number }}
+          --dart-define=KANADE_UPDATE_REPO=${{ github.repository }}
 
       - name: Package zip
         shell: pwsh
@@ -59,10 +79,15 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    env:
+      KANADE_UPDATE_REPO: ${{ github.repository }}
+      KANADE_UPDATE_PUBLIC_KEY: ${{ vars.KANADE_UPDATE_PUBLIC_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -76,11 +101,10 @@ jobs:
       - name: Resolve version
         id: ver
         run: |
-          tag="${GITHUB_REF_NAME}"
+          tag="${{ inputs.tag || github.ref_name }}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "name=${tag#v}" >> "$GITHUB_OUTPUT"
 
-      # 配置了签名 secrets 就用正式签名；没配置则回退到 debug 签名（每次构建的签名不同，无法覆盖安装）
       - name: Set up signing
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -101,9 +125,15 @@ jobs:
           EOF
 
       - run: flutter pub get
+      - run: flutter gen-l10n
 
       - name: Build APK
-        run: flutter build apk --release --target-platform android-arm64 --build-name=${{ steps.ver.outputs.name }} --build-number=${{ github.run_number }}
+        run: >-
+          flutter build apk --release
+          --target-platform android-arm64
+          --build-name=${{ steps.ver.outputs.name }}
+          --build-number=${{ github.run_number }}
+          --dart-define=KANADE_UPDATE_REPO=${{ github.repository }}
 
       - name: Rename APK
         run: |
@@ -121,6 +151,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - uses: actions/download-artifact@v4
@@ -130,8 +161,7 @@ jobs:
 
       - name: Generate changelog
         run: |
-          tag="${GITHUB_REF_NAME}"
-          # 有手写的 release-notes/<tag>.md 就用它，没有再按提交记录生成
+          tag="${{ inputs.tag || github.ref_name }}"
           if [ -f "release-notes/${tag}.md" ]; then
             cp "release-notes/${tag}.md" CHANGELOG.md
             cat CHANGELOG.md
@@ -149,7 +179,15 @@ jobs:
           }
 
           {
-            echo "## 更新内容"
+            echo "## Kanade 自动优化构建 (${tag})"
+            echo
+            echo "### 内置优化补丁"
+            echo "- **液态玻璃三档画质与流畅度优化**：支持高画质 / 轻量透镜 / 精简毛玻璃三档切换，优化底栏展开播放页与封面切歌词滑动帧率"
+            echo "- **歌词页首帧精准定位**：保留原版歌词视觉与交互，进入歌词页首帧直接 jumpTo 当前播放句"
+            echo "- **本地歌曲导入与「我喜欢」整合**：支持导入本地音频与同名 LRC、一键/逐首加入「我喜欢」及 Android 双进程红心同步"
+            echo "- **Android 原生音频链路与空间音频直通**：切换 libmpv 输出至 \`ao=audiotrack\`（走 \`deep_buffer_out\` 激活系统全局音效/DSP），放开 \`audio-channels=auto\` 多声道 PCM 透传唤醒 Android 13+ 原生 \`Spatializer\`（5.1 / 7.1 臻品全景声与头部跟踪）"
+            echo
+            echo "## 同步变更记录"
             echo
             section "新功能" '^feat(\(.*\))?!?:'
             section "问题修复" '^fix(\(.*\))?!?:'
@@ -167,23 +205,24 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.ref_name }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: ${{ inputs.tag || github.ref_name }}
           body_path: CHANGELOG.md
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           files: dist/*
 
-      # App 内更新读这份清单：preview.json 是最新的一版（含预览版），stable.json 只跟正式版。
-      # 放在 update-manifest 分支上，镜像能通过 raw.githubusercontent.com 转发，GitHub API 不行。
       - name: Publish update manifest
         env:
-          TAG: ${{ github.ref_name }}
-          PRERELEASE: ${{ contains(github.ref_name, '-') }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          PRERELEASE: ${{ contains(inputs.tag || github.ref_name, '-') }}
           GITHUB_TOKEN: ${{ github.token }}
           SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          # 签名在管道里，openssl 失败时不能留下空签名
           set -o pipefail
-          if [ -z "$SIGNING_KEY" ]; then echo "::error::UPDATE_SIGNING_KEY secret is missing"; exit 1; fi
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::warning::未配置 UPDATE_SIGNING_KEY，跳过生成 App 内更新签名清单"
+            exit 0
+          fi
           assets=$(cd dist && for f in *; do
             jq -n --arg name "$f" --argjson size "$(stat -c%s "$f")" --arg sha256 "$(sha256sum "$f" | cut -d' ' -f1)" \
               '{name: $name, size: $size, sha256: $sha256}'
@@ -192,7 +231,6 @@ jobs:
             --rawfile notes CHANGELOG.md --argjson assets "$assets" \
             '{tag: $tag, prerelease: $prerelease, date: $date, notes: $notes, assets: $assets}' > "$RUNNER_TEMP/manifest.json"
           cat "$RUNNER_TEMP/manifest.json"
-          # App 用内置公钥验这个签名（rust/src/update.rs MANIFEST_KEY），镜像改不了清单里的校验码
           printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in "$RUNNER_TEMP/manifest.json" \
             | base64 -w0 > "$RUNNER_TEMP/manifest.json.sig"
@@ -214,5 +252,5 @@ jobs:
           fi
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898099+github-actions[bot]@users.noreply.github.com" \
-            commit -q -m "update manifest for $TAG"
+            commit -q -m "update manifest for $TAG" || true
           git push -q origin update-manifest

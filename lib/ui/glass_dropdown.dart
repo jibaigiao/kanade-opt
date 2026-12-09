@@ -293,11 +293,12 @@ class GlassDropdownState<T> extends State<GlassDropdown<T>>
     final T selected = _hasPicked ? _picked as T : widget.selected;
     final selectedIndex = widget.values.indexOf(selected);
     // 安卓上和导航栏同一种玻璃，只是模糊重一些，背后的字不跟选项抢
-    final premium = KanadeGlass.navigationQuality == GlassQuality.premium;
+    final glassQuality = KanadeGlass.qualityOf(context);
+    final premium = glassQuality == GlassQuality.premium;
     final settings =
         KanadeGlass.surfaceSettings(
           context,
-          quality: KanadeGlass.navigationQuality,
+          quality: glassQuality,
         ).copyWith(
           blur: premium ? GlassDropdown._blur : null,
           glassColor: premium
@@ -437,7 +438,7 @@ class GlassDropdownState<T> extends State<GlassDropdown<T>>
               child: GlassContainer(
                 useOwnLayer: true,
                 settings: dissolve(settings, _fade.value),
-                quality: KanadeGlass.navigationQuality,
+                quality: glassQuality,
                 shape: const LiquidRoundedRectangle(borderRadius: _radius),
                 clipBehavior: Clip.antiAlias,
                 child: Stack(

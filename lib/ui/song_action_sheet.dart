@@ -102,13 +102,11 @@ Future<void> showSongActions(
               singerNames(song),
               if (song.albumName.isNotEmpty) song.albumName,
             ].join(' · '),
-            trailing: local
-                ? null
-                : _LikeButton(
-                    liked: liked,
-                    tooltip: liked ? l.likedShort : l.likeShort,
-                    onTap: () => run(() => toggleLike(context, song)),
-                  ),
+            trailing: _LikeButton(
+              liked: liked,
+              tooltip: liked ? l.likedShort : l.likeShort,
+              onTap: () => run(() => toggleLike(context, song)),
+            ),
           ),
           SheetPills(
             padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -119,12 +117,11 @@ Future<void> showSongActions(
                   label: l.playNext,
                   onTap: () => run(() => playNext(context, song)),
                 ),
-              if (!local)
-                SheetPill(
-                  icon: Icons.playlist_add_rounded,
-                  label: l.addToPlaylist,
-                  onTap: () => run(() => addToPlaylist(context, song)),
-                ),
+              SheetPill(
+                icon: Icons.playlist_add_rounded,
+                label: l.addToPlaylist,
+                onTap: () => run(() => addToPlaylist(context, song)),
+              ),
             ],
           ),
           Divider(
@@ -239,7 +236,7 @@ Future<void> showSongActions(
           if (download?.state == DownloadState.done)
             SheetRow(
               leading: const Icon(Icons.delete_outline_rounded),
-              title: l.deleteDownloadedSong,
+              title: local ? l.removeLocalSong : l.deleteDownloadedSong,
               destructive: true,
               onTap: () => run(() => confirmDeleteDownload(context, song)),
             ),

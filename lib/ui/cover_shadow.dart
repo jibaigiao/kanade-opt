@@ -54,12 +54,15 @@ class _CoverShadowPainter extends BoxPainter {
   _CoverShadowPainter(this.d);
 
   final CoverShadowDecoration d;
-  ui.FragmentShader? _shader;
+  static ui.FragmentShader? _sharedShader;
   final _paint = Paint();
 
   @override
   void paint(Canvas canvas, Offset offset, ImageConfiguration configuration) {
     final s = d.shadow;
+    if (s.color.a < 0.004 || (s.blurRadius <= 0.5 && s.spreadRadius == 0)) {
+      return;
+    }
     final rect = (offset & configuration.size!)
         .shift(s.offset)
         .inflate(s.spreadRadius);
@@ -72,7 +75,9 @@ class _CoverShadowPainter extends BoxPainter {
       return;
     }
     final sigma = s.blurSigma;
-    final shader = (_shader ??= program.fragmentShader())
+    // 转场中飞行封面每帧都会新建 CoverShadowDecoration，复用同一个 FragmentShader
+    // 避免 120Hz 反复创建与销毁底层 GPU 着色器句柄。
+    final shader = (_sharedShader ??= program.fragmentShader())
       ..setFloat(0, rect.left)
       ..setFloat(1, rect.top)
       ..setFloat(2, rect.right)
@@ -83,12 +88,7 @@ class _CoverShadowPainter extends BoxPainter {
       ..setFloat(7, s.color.g)
       ..setFloat(8, s.color.b)
       ..setFloat(9, s.color.a);
-    canvas.drawRect(rect.inflate(3 * sigma), _paint..shader = shader);
-  }
-
-  @override
-  void dispose() {
-    _shader?.dispose();
-    super.dispose();
+    canvas.drawRect(rect.inflate(2.4 * sigma), _paint..shader = shader);
+    _paint.shader = null;
   }
 }

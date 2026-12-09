@@ -273,6 +273,7 @@ class MobileChrome extends StatelessWidget {
     required this.nested,
     required this.hasSong,
     required this.onExpand,
+    this.bandTop = 0,
   });
 
   final MobileChromeMotion motion;
@@ -282,6 +283,15 @@ class MobileChrome extends StatelessWidget {
   final bool nested;
   final bool hasSong;
   final VoidCallback onExpand;
+  final double bandTop;
+
+  static double bandTopOf({
+    required double screenHeight,
+    required double safeBottom,
+  }) => math.max(
+    0.0,
+    screenHeight - safeBottom - navHeight - miniGap - MiniPlayer.height - 36,
+  );
 
   static const navPad = 6.0;
   static const navHeight = KanadeGlass.navigationControlHeight + navPad * 2;
@@ -290,11 +300,6 @@ class MobileChrome extends StatelessWidget {
   static const _pillInset = 12.0;
   static const _circleSize = KanadeGlass.navigationControlHeight;
   static const _circleGap = 8.0;
-
-  /// 有 Impeller 的高画质玻璃时，导航栏和播放条放进同一个玻璃层，融合时真的粘成一块；
-  /// 其他平台照旧各画各的，融合时导航栏整个淡掉。
-  static bool get _blendGlass =>
-      KanadeGlass.navigationQuality == GlassQuality.premium;
 
   @override
   Widget build(BuildContext context) {
@@ -342,6 +347,8 @@ class MobileChrome extends StatelessWidget {
             ],
           ),
         );
+    final glassQuality = KanadeGlass.qualityOf(context);
+    final blendGlass = glassQuality == GlassQuality.premium;
     final tabs = GlassTabBar.bottom(
       selectedIndex: tab,
       onTabSelected: onSelect,
@@ -358,9 +365,9 @@ class MobileChrome extends StatelessWidget {
             semanticLabel: d.$3,
           ),
       ],
-      quality: KanadeGlass.navigationQuality,
+      quality: glassQuality,
       settings: KanadeGlass.navigationSettings(context),
-      sharedLayer: _blendGlass,
+      sharedLayer: blendGlass,
       indicatorSettings: KanadeGlass.indicatorSettings,
       // 指示器是一颗透明透镜，选中态靠抗色图标区分
       indicatorColor: foreground.withValues(alpha: 0.1),
@@ -551,49 +558,54 @@ class MobileChrome extends StatelessWidget {
           bar = Rect.lerp(seed, bar, Curves.easeOutBack.transform(a))!;
           opacity = (a / 0.2).clamp(0.0, 1.0);
         }
+        final mini = MiniPlayer(
+          round: s > 0.5 && f < 0.5,
+          faceOpacity: face,
+          coverShift: coverShift,
+          capsuleWidth: capsule.width,
+          grouped: blendGlass,
+          faceStagger: f > 0.001 || d > 0.001,
+          onExpand: onExpand,
+        );
+        final navClamped = navFace.clamp(0.0, 1.0);
         final stack = Stack(
+          clipBehavior: Clip.none,
           children: [
             if (hasSong)
               Positioned.fromRect(
-                rect: bar,
-                child: Opacity(
-                  opacity: opacity,
-                  child: MiniPlayer(
-                    round: s > 0.5 && f < 0.5,
-                    faceOpacity: face,
-                    coverShift: coverShift,
-                    capsuleWidth: capsule.width,
-                    grouped: _blendGlass,
-                    faceStagger: f > 0.001 || d > 0.001,
-                    onExpand: onExpand,
-                  ),
-                ),
+                rect: bar.translate(0, -bandTop),
+                child: opacity < 1
+                    ? Opacity(opacity: opacity, child: mini)
+                    : mini,
               ),
             // 融合时导航栏缩小着贴到播放条上。同一个玻璃层里 Opacity 只淡掉图标，玻璃留着和播放条粘在一起；
             // 各画各的时候整个导航栏淡掉
             Positioned(
               left: navLeft,
-              top: navTop,
+              top: navTop - bandTop,
               width: navWidth,
               height: navHeight,
               child: IgnorePointer(
                 ignoring: nested,
-                child: Transform(
-                  transform: navTransform,
-                  child: Opacity(
-                    opacity: navFace.clamp(0.0, 1.0),
-                    child: tabBar,
+                child: TickerMode(
+                  enabled: !nested || d < 0.999,
+                  child: Transform(
+                    transform: navTransform,
+                    child: navClamped < 1
+                        ? Opacity(opacity: navClamped, child: tabBar)
+                        : tabBar,
                   ),
                 ),
               ),
             ),
           ],
         );
-        if (!_blendGlass) return stack;
+        if (!blendGlass) return stack;
         return AdaptiveLiquidGlassLayer(
           settings: KanadeGlass.navigationSettings(context),
-          quality: KanadeGlass.navigationQuality,
+          quality: glassQuality,
           blendAmount: blend,
+          clipExpansion: const EdgeInsets.only(top: 64),
           child: stack,
         );
       },

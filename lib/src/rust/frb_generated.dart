@@ -3126,6 +3126,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiMusicRestoreDownloadsConstMeta =>
       const TaskConstMeta(debugName: "restore_downloads", argNames: []);
 
+  Future<int> crateApiMusicImportLocalSongs({required List<String> entries}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_String(entries, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 112,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_32,
+          decodeErrorData: sse_decode_api_error,
+        ),
+        constMeta: kCrateApiMusicImportLocalSongsConstMeta,
+        argValues: [entries],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMusicImportLocalSongsConstMeta =>
+      const TaskConstMeta(debugName: "import_local_songs", argNames: ["entries"]);
+
   @override
   Future<void> crateApiMusicResumeDownloads({required List<String> mids}) {
     return handler.executeNormal(

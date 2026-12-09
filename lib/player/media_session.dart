@@ -122,7 +122,7 @@ class MediaSession {
     LibraryController library,
   ) async {
     final song = p.current;
-    if (song == null || !library.canLike) return;
+    if (song == null || !library.canLikeSong(song)) return;
     try {
       await library.toggleLike(song);
     } catch (e) {
@@ -133,7 +133,7 @@ class MediaSession {
 
   _Like? _currentLike() {
     final song = _p.current;
-    if (song == null || !_library.canLike) return null;
+    if (song == null || !_library.canLikeSong(song)) return null;
     final liked = _library.isLiked(song);
     final l = _locale.strings;
     return (liked: liked, label: liked ? l.unlike : l.like);

@@ -4,10 +4,12 @@ import 'package:provider/provider.dart';
 
 import '../data/data_ext.dart';
 import '../l10n/l10n_ext.dart';
+import '../library/library_controller.dart';
 import '../player/player_controller.dart';
 import '../src/rust/api/types.dart';
 import 'context_menu.dart';
 import 'song_action_sheet.dart';
+import 'song_actions.dart';
 import 'widgets.dart';
 
 class SongTile extends StatelessWidget {
@@ -19,6 +21,7 @@ class SongTile extends StatelessWidget {
     this.onRemove,
     this.tags = const [],
     this.liked = false,
+    this.showLike = false,
   });
 
   final List<Song> songs;
@@ -33,6 +36,9 @@ class SongTile extends StatelessWidget {
 
   /// [songs] 是“我喜欢”。
   final bool liked;
+
+  /// 本地歌曲页直接露出红心按钮，点一下就能加入或移出「我喜欢」。
+  final bool showLike;
 
   static const _coverSize = 48.0;
 
@@ -148,6 +154,27 @@ class SongTile extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (showLike)
+            Builder(
+              builder: (context) {
+                final liked = context.select<LibraryController, bool>(
+                  (c) => c.isLiked(song),
+                );
+                final l = AppLocalizations.of(context);
+                return IconButton(
+                  tooltip: liked ? l.unlike : l.like,
+                  visualDensity: VisualDensity.compact,
+                  color: liked ? scheme.primary : scheme.onSurfaceVariant,
+                  icon: Icon(
+                    liked
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    size: 20,
+                  ),
+                  onPressed: () => toggleLike(context, song),
+                );
+              },
+            ),
           Text(
             formatDuration(Duration(seconds: song.durationSecs)),
             style: TextStyle(

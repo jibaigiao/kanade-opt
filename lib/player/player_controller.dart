@@ -1193,9 +1193,10 @@ class PlayerController extends ChangeNotifier {
   Future<void> _configureAndroidDiskCache() async {
     final native = _player.platform;
     if (native is! NativePlayer) return;
-    // OpenSL ES 默认一次交给系统 250ms 的音频，整块共用一个音量，
-    // 淡入淡出听起来就是每 0.25 秒跳一级。缩到 50ms 让音量变化连贯。
-    await native.setProperty('opensles-buffer-size-in-ms', '50');
+    // 走 Android 标准 AudioTrack 常规媒体路径（进 deep_buffer_out 挂载系统全局音效，不再走 OpenSL ES 低延迟 FAST）；
+    // 放开多声道（5.1 / 7.1）PCM 透传以唤醒 Android 13+ 原生 Spatializer 与头部跟踪。
+    await native.setProperty('ao', 'audiotrack');
+    await native.setProperty('audio-channels', 'auto');
     try {
       // Android 的默认目录可能不可写，mpv 会退回内存缓存。
       final directory = await getTemporaryDirectory();

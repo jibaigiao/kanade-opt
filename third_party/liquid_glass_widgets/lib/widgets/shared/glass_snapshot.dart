@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../src/renderer/glass_snapshot_render_root.dart';
@@ -35,9 +38,64 @@ class GlassSnapshot extends StatelessWidget {
           controller: controller,
           mode: mode,
           autoresize: autoresize,
+          painter: const _UnscaledSnapshotPainter(),
           child: child,
         ),
       );
+}
+
+/// Draws 1:1 page snapshots with [FilterQuality.low] instead of Flutter's
+/// default [FilterQuality.medium], avoiding a 6-pass mipmap generation blit on
+/// Impeller when capturing full-screen surfaces.
+class _UnscaledSnapshotPainter implements SnapshotPainter {
+  const _UnscaledSnapshotPainter();
+
+  @override
+  void addListener(ui.VoidCallback listener) {}
+
+  @override
+  void removeListener(ui.VoidCallback listener) {}
+
+  @override
+  void dispose() {}
+
+  @override
+  bool get hasListeners => false;
+
+  @override
+  void notifyListeners() {}
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    PaintingContextCallback painter,
+  ) {
+    painter(context, offset);
+  }
+
+  @override
+  void paintSnapshot(
+    PaintingContext context,
+    Offset offset,
+    Size size,
+    ui.Image image,
+    Size sourceSize,
+    double pixelRatio,
+  ) {
+    final src = Rect.fromLTWH(0, 0, sourceSize.width, sourceSize.height);
+    final dst = offset & size;
+    context.canvas.drawImageRect(
+      image,
+      src,
+      dst,
+      Paint()..filterQuality = FilterQuality.low,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _UnscaledSnapshotPainter oldPainter) => false;
 }
 
 class _SnapshotRoot extends SingleChildRenderObjectWidget {

@@ -81,6 +81,15 @@ class _BodyState extends State<_Body> {
     configuration: const PlayerConfiguration(title: 'Kanade MV'),
   );
   late final _controller = VideoController(_player);
+  late final Future<void> _androidAudio = _configureAndroidAudio();
+
+  Future<void> _configureAndroidAudio() async {
+    if (!Platform.isAndroid) return;
+    final native = _player.platform;
+    if (native is! NativePlayer) return;
+    await native.setProperty('ao', 'audiotrack');
+    await native.setProperty('audio-channels', 'auto');
+  }
 
   /// 全屏页里的控制层也要跟着变，所以用通知而不是 setState。
   final _stream = ValueNotifier<MvStream?>(null);
@@ -130,9 +139,11 @@ class _BodyState extends State<_Body> {
     super.dispose();
   }
 
-  void _play(MvStream stream, Duration start) {
+  Future<void> _play(MvStream stream, Duration start) async {
     _stream.value = stream;
-    _player.open(Media(stream.url, start: start));
+    await _androidAudio;
+    if (!mounted || _stream.value != stream) return;
+    await _player.open(Media(stream.url, start: start));
   }
 
   /// 换清晰度时从当前位置接着放。

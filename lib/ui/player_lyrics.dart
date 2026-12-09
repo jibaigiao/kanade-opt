@@ -37,9 +37,10 @@ const _staggerSteps = 8;
 class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
   late final PlayerController _player = context.read<PlayerController>();
   final _scroll = SmoothScrollController();
-  List<GlobalKey> _keys = [];
+  List<_RenderLineBox?> _boxes = [];
   Lyric? _lyric;
   int _current = -1;
+  bool _tickerEnabled = true;
 
   /// 用户正在手动滚动（停手 3 秒内）：歌词都调亮方便看。只有各行的明暗听它，切换时不用整页重建。
   final _free = ValueNotifier(false);
@@ -142,6 +143,52 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled == _tickerEnabled) return;
+    _tickerEnabled = enabled;
+    if (!enabled) {
+      _waveTicker.stop();
+    } else {
+      // 从主页面预热态（Offstage）切进歌词页时：当场更新当前句并清零残余波浪，
+      // 用 jumpTo 一次定位到正播放的那一句，绝不先停在顶上、也不播从顶部滚下来的动画。
+      final latest = _player.lyricIndexAt(_player.position.value);
+      _resetWave(_boxes.length);
+      if (latest != _current) {
+        _current = latest;
+        _waveFrom = latest;
+      }
+      _jump = true;
+      _jumpNow(_current);
+      _follow(_current);
+    }
+  }
+
+  /// 若当前行已经完成过排版，立即同步 `jumpTo` 对齐到当前句（不等下一帧回调）。
+  bool _jumpNow(int i) {
+    final box = i >= 0 && i < _boxes.length ? _boxes[i] : null;
+    if (box == null || !box.attached || !box.hasSize || !_scroll.hasClients) {
+      return false;
+    }
+    final viewport = RenderAbstractViewport.maybeOf(box);
+    if (viewport == null || (viewport as RenderBox).size.height <= 0) {
+      return false;
+    }
+    final pos = _scroll.position;
+    if (!pos.hasPixels || !pos.hasContentDimensions) return false;
+    final target = viewport
+        .getOffsetToReveal(box, 0.3)
+        .offset
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if ((target - pos.pixels).abs() > 0.5) {
+      pos.jumpTo(target);
+    }
+    _jump = false;
+    return true;
+  }
+
   void _onPosition() {
     final free =
         DateTime.now().difference(_userScrolledAt) < const Duration(seconds: 3);
@@ -157,6 +204,7 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
       _waveFrom = i;
     });
     if (free) return;
+    if (!_tickerEnabled) _jump = true;
     _follow(i);
   }
 
@@ -181,18 +229,30 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
 
   void _follow(int i) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = i >= 0 && i < _keys.length ? _keys[i].currentContext : null;
-      if (ctx == null || !_scroll.hasClients) return;
-      final jump = _jump;
+      if (!mounted) return;
+      final box = i >= 0 && i < _boxes.length ? _boxes[i] : null;
+      if (box == null || !box.attached || !box.hasSize || !_scroll.hasClients) {
+        return;
+      }
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport == null) return;
+      final jump = _jump || !_tickerEnabled;
       _jump = false;
-      final before = _scroll.position.pixels;
-      Scrollable.ensureVisible(ctx, alignment: 0.3);
-      final moved = _scroll.position.pixels - before;
+      final pos = _scroll.position;
+      final before = pos.pixels;
+      final target = viewport
+          .getOffsetToReveal(box, 0.3)
+          .offset
+          .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      if (target != before) pos.jumpTo(target);
+      final moved = pos.pixels - before;
       if (jump || moved == 0) return;
       // 内容一下挪了 moved，每行先原地补回这段，再自己滑过去
       final now = _clock.elapsed;
       _waveDir = moved > 0 ? 1 : -1;
       for (var j = 0; j < _off.length; j++) {
+        // 屏幕外很远的行不参与波浪弹簧，避免换句时百来行逐帧重建平移
+        if ((j - i).abs() > 16 && _off[j] == 0 && _vel[j] == 0) continue;
         if (_off[j] == 0 && _vel[j] == 0) {
           _startAt[j] = now + _stagger * _step(j);
         }
@@ -233,8 +293,8 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
     final lyric = context.select<PlayerController, Lyric?>((p) => p.lyric);
     if (!identical(lyric, _lyric)) {
       _lyric = lyric;
-      _keys = List.generate(lyric?.lines.length ?? 0, (_) => GlobalKey());
-      _resetWave(_keys.length);
+      _boxes = List<_RenderLineBox?>.filled(lyric?.lines.length ?? 0, null);
+      _resetWave(_boxes.length);
       _current = _player.lyricIndexAt(_player.position.value);
       _jump = true;
       _follow(_current);
@@ -334,24 +394,37 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
                   c.maxHeight * 0.6,
                 ),
                 child: _KeepAnchor(
-                  anchor: _current >= 0 && _current < _keys.length
-                      ? _keys[_current]
+                  anchor: () => _current >= 0 && _current < _boxes.length
+                      ? _boxes[_current]
                       : null,
                   scroll: _scroll,
+                  viewportHeight: c.maxHeight,
                   active: () => _anchoring,
+                  consumeJump: () {
+                    if (!_jump) return false;
+                    _jump = false;
+                    return true;
+                  },
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       for (final (i, line) in lyric.lines.indexed)
-                        // key 挂在平移外面：找当前行位置时不算还没滑完的那段
-                        KeyedSubtree(
-                          key: _keys[i],
+                        // 挂在平移外面：找当前行位置时不算还没滑完的那段
+                        _LineBox(
+                          onBox: (box) {
+                            if (i < _boxes.length) _boxes[i] = box;
+                          },
                           child: AnimatedBuilder(
                             animation: _waveTick,
-                            builder: (_, child) => Transform.translate(
-                              offset: Offset(0, _offset(i)),
-                              child: child,
-                            ),
+                            builder: (_, child) {
+                              final dy = _offset(i);
+                              return dy == 0
+                                  ? child!
+                                  : Transform.translate(
+                                      offset: Offset(0, dy),
+                                      child: child,
+                                    );
+                            },
                             child: _Line(
                               line: line,
                               nextMs: i + 1 < lyric.lines.length
@@ -394,6 +467,52 @@ class _LyricViewState extends State<LyricView> with TickerProviderStateMixin {
   }
 }
 
+/// 轻量记录每一行对应的 [_RenderLineBox] 及其排版高度，省掉百来个 [GlobalKey] 的全局注册与树查找开销。
+class _LineBox extends SingleChildRenderObjectWidget {
+  const _LineBox({required this.onBox, super.child});
+
+  final ValueChanged<_RenderLineBox?> onBox;
+
+  @override
+  _RenderLineBox createRenderObject(BuildContext context) =>
+      _RenderLineBox(onBox);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderLineBox renderObject) {
+    renderObject.onBox = onBox;
+  }
+}
+
+class _RenderLineBox extends RenderProxyBox {
+  _RenderLineBox(this._onBox);
+
+  double laidOutHeight = 0;
+
+  ValueChanged<_RenderLineBox?> _onBox;
+  set onBox(ValueChanged<_RenderLineBox?> value) {
+    _onBox = value;
+    if (attached) _onBox(this);
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    laidOutHeight = size.height;
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _onBox(this);
+  }
+
+  @override
+  void detach() {
+    _onBox(null);
+    super.detach();
+  }
+}
+
 /// 每次排版后量一下 [anchor] 这一行挪了多少，[active] 时把滚动位置补上同样的距离：
 /// 罗马音、翻译展开收起时当前行停在原地，上面的行往上长、下面的行往下推。
 /// 在排版里直接改滚动位置，这一帧画出来就是补好的，不会先跳一下再回来。
@@ -401,17 +520,21 @@ class _KeepAnchor extends SingleChildRenderObjectWidget {
   const _KeepAnchor({
     required this.anchor,
     required this.scroll,
+    required this.viewportHeight,
     required this.active,
+    required this.consumeJump,
     super.child,
   });
 
-  final GlobalKey? anchor;
+  final _RenderLineBox? Function() anchor;
   final ScrollController scroll;
+  final double viewportHeight;
   final bool Function() active;
+  final bool Function() consumeJump;
 
   @override
   _RenderKeepAnchor createRenderObject(BuildContext context) =>
-      _RenderKeepAnchor(anchor, scroll, active);
+      _RenderKeepAnchor(anchor, scroll, viewportHeight, active, consumeJump);
 
   @override
   void updateRenderObject(
@@ -421,39 +544,65 @@ class _KeepAnchor extends SingleChildRenderObjectWidget {
     renderObject
       ..anchor = anchor
       ..scroll = scroll
-      ..active = active;
+      ..viewportHeight = viewportHeight
+      ..active = active
+      ..consumeJump = consumeJump;
   }
 }
 
 class _RenderKeepAnchor extends RenderProxyBox {
-  _RenderKeepAnchor(this._anchor, this.scroll, this.active);
+  _RenderKeepAnchor(
+    this._anchor,
+    this.scroll,
+    this.viewportHeight,
+    this.active,
+    this.consumeJump,
+  );
 
-  GlobalKey? _anchor;
-  set anchor(GlobalKey? value) {
-    if (_anchor == value) return;
+  _RenderLineBox? Function() _anchor;
+  set anchor(_RenderLineBox? Function() value) {
     _anchor = value;
-    _lastY = null;
   }
 
+  _RenderLineBox? _lastBox;
   ScrollController scroll;
+  double viewportHeight;
   bool Function() active;
+  bool Function() consumeJump;
   double? _lastY;
 
   @override
   void performLayout() {
     super.performLayout();
-    final box = _anchor?.currentContext?.findRenderObject();
-    if (box is! RenderBox || !box.hasSize) {
+    final box = _anchor();
+    if (box == null || !box.attached || !box.hasSize) {
+      _lastBox = null;
       _lastY = null;
       return;
+    }
+    if (!identical(box, _lastBox)) {
+      _lastBox = box;
+      _lastY = null;
     }
     // 不算换句时那段还没滑完的平移
     final y = box.localToGlobal(Offset.zero, ancestor: this).dy;
     final last = _lastY;
     _lastY = y;
-    if (last == null || y == last || !active() || !scroll.hasClients) return;
+    if (!scroll.hasClients) return;
     final position = scroll.position;
-    if (position.hasPixels) position.correctBy(y - last);
+    if (!position.hasPixels) return;
+    // 初次进入歌词页或刚切歌时，直接在排版阶段把滚动偏移一次性定在当前句（alignment: 0.3），
+    // 第一帧画出来就在正播放的那一句，绝不会先闪一下最顶部再跳下来。
+    if (viewportHeight > 0 && consumeJump()) {
+      final maxExtent = max(0.0, size.height - viewportHeight * 0.1);
+      final target = (y + box.laidOutHeight * 0.3).clamp(0.0, maxExtent);
+      if ((target - position.pixels).abs() > 0.5) {
+        position.correctBy(target - position.pixels);
+      }
+      return;
+    }
+    if (last == null || y == last || !active()) return;
+    position.correctBy(y - last);
   }
 }
 
@@ -616,10 +765,10 @@ class _RenderLyricBlur extends RenderProxyBox {
 
   final _filterLayer = LayerHandle<ImageFilterLayer>();
 
-  /// 滤镜按模糊程度存着复用，不会每帧新建。每 0.05 个像素一档，最糊 4.8 个逻辑像素：
-  /// 档位要细，粗了（比如 0.6 一档）歌词滑过档位时清晰度会突然跳一下，看着就是在闪。
-  static const _step = 0.05;
-  static const _maxSteps = 96;
+  /// 滤镜按模糊程度存着复用，不会每帧新建。每 0.15 个像素一档，最糊 4.8 个逻辑像素：
+  /// 视觉上和 0.05 连续过渡看不出区别，但滑动时图层滤镜切换频率降低 3 倍。
+  static const _step = 0.15;
+  static const _maxSteps = 32;
   static final _filters = <int, ui.ImageFilter>{};
 
   static ui.ImageFilter _filter(int steps) =>
@@ -816,17 +965,20 @@ class _Line extends StatelessWidget {
             scaling: !active || s != scale,
             wave: wave,
             centered: centered,
-            // 每行的内容单独一层：滑动、缩放、模糊都只动图层，当前行逐帧点亮也只重画它自己
-            child: RepaintBoundary(
-              // Windows 上手动滚动时，内容窄的行（“男：”这种）会被引擎当成在屏幕外整行跳过不画。
-              // 垫一层几乎透明的整行底色，让每行的内容范围都和行一样宽
-              child: Platform.isWindows
-                  ? DecoratedBox(
-                      decoration: const BoxDecoration(color: Color(0x01000000)),
-                      child: child,
-                    )
-                  : child,
-            ),
+            // 屏幕附近的行单独一层：滑动、缩放、模糊都只动图层；屏幕外很远的行不常驻纹理省显存
+            child: active || distance <= 16
+                ? RepaintBoundary(
+                    // Windows 上手动滚动时，内容窄的行（“男：”这种）会被引擎当成在屏幕外整行跳过不画
+                    child: Platform.isWindows
+                        ? DecoratedBox(
+                            decoration: const BoxDecoration(
+                              color: Color(0x01000000),
+                            ),
+                            child: child,
+                          )
+                        : child,
+                  )
+                : child,
           ),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

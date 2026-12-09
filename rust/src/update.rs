@@ -17,12 +17,24 @@ use tokio::io::AsyncWriteExt;
 use crate::api::error::ApiError;
 use crate::api::types::{UpdateAsset, UpdateEvent, UpdateInfo};
 
-const REPO: &str = "LuckyLxi/kanade";
+const DEFAULT_REPO: &str = "LuckyLxi/kanade";
+const DEFAULT_MANIFEST_KEY: &str = "1zs5jl3XtnuSsU/pCMmlUtg4qvVzRuMGA4HKpIXJVhg=";
+
+fn repo() -> &'static str {
+    option_env!("KANADE_UPDATE_REPO")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(DEFAULT_REPO)
+}
+
+fn manifest_key() -> &'static str {
+    option_env!("KANADE_UPDATE_PUBLIC_KEY")
+        .filter(|v| !v.is_empty())
+        .unwrap_or(DEFAULT_MANIFEST_KEY)
+}
+
 const MANIFEST_BRANCH: &str = "update-manifest";
 /// 按顺序尝试，前一个连不上或出错就换下一个。
 const MIRRORS: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
-/// 验清单签名的公钥，私钥在仓库的 UPDATE_SIGNING_KEY secret 里。
-const MANIFEST_KEY: &str = "1zs5jl3XtnuSsU/pCMmlUtg4qvVzRuMGA4HKpIXJVhg=";
 
 /// 每次下载加一；正在下载的发现它变了就停下。
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -67,7 +79,8 @@ fn sources(mirror: bool) -> Vec<(&'static str, &'static str)> {
 /// 读最新版本的清单。`preview` 时包含预览版。
 pub async fn latest(preview: bool, mirror: bool) -> Result<UpdateInfo> {
     let channel = if preview { "preview" } else { "stable" };
-    let url = format!("https://raw.githubusercontent.com/{REPO}/{MANIFEST_BRANCH}/{channel}.json");
+    let repo = repo();
+    let url = format!("https://raw.githubusercontent.com/{repo}/{MANIFEST_BRANCH}/{channel}.json");
     let mut last = None;
     for (prefix, _) in sources(mirror) {
         match fetch_manifest(&format!("{prefix}{url}"), preview).await {
@@ -126,7 +139,8 @@ pub fn cancel() {
 /// 把 `tag` 发布里的 `asset` 下载到 `dest`，进度和结果从 `emit` 推出去。
 pub async fn download(tag: &str, asset: &UpdateAsset, dest: &Path, mirror: bool, emit: impl Fn(UpdateEvent)) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-    let url = format!("https://github.com/{REPO}/releases/download/{tag}/{}", asset.name);
+    let repo = repo();
+    let url = format!("https://github.com/{repo}/releases/download/{tag}/{}", asset.name);
     // 一个来源出错或给的文件不对，就换下一个；都不行时报最后一个的结果
     let mut last = UpdateEvent::Cancelled;
     for (prefix, name) in sources(mirror) {
@@ -193,8 +207,12 @@ fn bad(detail: &str) -> ApiError {
 }
 
 fn verify_manifest(text: &[u8], sig: &str) -> Result<()> {
+    verify_manifest_with_key(text, sig, manifest_key())
+}
+
+fn verify_manifest_with_key(text: &[u8], sig: &str, pub_key_b64: &str) -> Result<()> {
     let engine = base64::engine::general_purpose::STANDARD;
-    let key = engine.decode(MANIFEST_KEY).expect("manifest key");
+    let key = engine.decode(pub_key_b64).expect("manifest key");
     let sig = engine.decode(sig).map_err(|_| bad("bad signature encoding"))?;
     signature::UnparsedPublicKey::new(&signature::ED25519, key)
         .verify(text, &sig)
@@ -224,7 +242,7 @@ mod tests {
     #[test]
     fn rejects_bad_signature() {
         let sig = "1dVdKHxLBrWYBXtwAtxBHXqztDmw+cJliYv8HSZ0zFJE65ICFCCO0RX75c9bIrKYuwG2I5/hkeMU2wdJWapFCA==";
-        assert!(verify_manifest(b"{\"a\":1}\n", sig).is_ok());
-        assert!(verify_manifest(b"{\"a\":2}\n", sig).is_err());
+        assert!(verify_manifest_with_key(b"{\"a\":1}\n", sig, DEFAULT_MANIFEST_KEY).is_ok());
+        assert!(verify_manifest_with_key(b"{\"a\":2}\n", sig, DEFAULT_MANIFEST_KEY).is_err());
     }
 }

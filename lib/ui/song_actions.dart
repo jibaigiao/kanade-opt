@@ -29,8 +29,7 @@ List<Song> onlineSongs(BuildContext context, List<Song> songs) {
 }
 
 Future<void> toggleLike(BuildContext context, Song song) async {
-  if (onlineSongs(context, [song]).isEmpty) return;
-  if (!_requireLogin(context)) return;
+  if (!isLocalSong(song) && !_requireLogin(context)) return;
   final l = AppLocalizations.of(context);
   try {
     final liked = await context.read<LibraryController>().toggleLike(song);
@@ -55,17 +54,55 @@ Future<void> toggleLike(BuildContext context, Song song) async {
 Future<void> addToPlaylist(BuildContext context, Song song) =>
     addSongsToPlaylist(context, [song]);
 
-/// 选一个歌单，把这些歌逐首加进去；全部加完返回 true。
+/// 选一个歌单，把这些歌逐首加进去；本地歌曲支持加入「我喜欢」，全部加完返回 true。
 Future<bool> addSongsToPlaylist(BuildContext context, List<Song> songs) async {
-  songs = onlineSongs(context, songs);
-  if (songs.isEmpty || !_requireLogin(context)) return false;
+  if (songs.isEmpty) return false;
   final l = AppLocalizations.of(context);
+  final loggedIn = context.read<AuthController>().loggedIn;
+  final hasOnline = songs.any((s) => !isLocalSong(s));
   final library = context.read<LibraryController>();
+
+  // 未登录且选的都是本地歌：直接提供加入本机「我喜欢」
+  if (!loggedIn) {
+    if (hasOnline) {
+      _requireLogin(context);
+      return false;
+    }
+    final localLiked = MyPlaylist(
+      dirId: 201,
+      tid: 0,
+      name: l.likedSongs,
+      coverUrl: '',
+      songCount: library.likedCount,
+    );
+    final picked = await showKanadeSheet<MyPlaylist>(
+      context: context,
+      builder: (_) => _PlaylistPicker(load: () async => [localLiked]),
+    );
+    if (picked == null || !context.mounted) return false;
+    library.likeLocalSongs(songs);
+    showToast(
+      context,
+      l.addedToPlaylist(picked.name),
+      kind: ToastKind.success,
+    );
+    return true;
+  }
+
   final picked = await showKanadeSheet<MyPlaylist>(
     context: context,
     builder: (_) => _PlaylistPicker(load: library.myPlaylists),
   );
   if (picked == null || !context.mounted) return false;
+  if (!isLikedPlaylist(picked)) {
+    // 普通云端歌单只能加在线歌曲
+    final online = songs.where((s) => !isLocalSong(s)).toList();
+    if (online.isEmpty) {
+      showToast(context, l.localOnlyLikedPlaylist);
+      return false;
+    }
+    songs = online;
+  }
   try {
     for (final song in songs) {
       await library.addToPlaylist(picked, song);
@@ -90,14 +127,17 @@ Future<bool> addSongsToPlaylist(BuildContext context, List<Song> songs) async {
   }
 }
 
-/// 多选里的「喜欢」：还没加红心的逐首加上，已经喜欢的不动。
+/// 多选里的「喜欢」：还没加红心的逐首加上（含本地歌曲），已经喜欢的不动。
 Future<bool> likeSongs(BuildContext context, List<Song> songs) async {
-  songs = onlineSongs(context, songs);
-  if (songs.isEmpty || !_requireLogin(context)) return false;
+  if (songs.isEmpty) return false;
+  final local = songs.where(isLocalSong).toList();
+  final online = songs.where((s) => !isLocalSong(s)).toList();
+  if (online.isNotEmpty && !_requireLogin(context)) return false;
   final l = AppLocalizations.of(context);
   final library = context.read<LibraryController>();
   try {
-    for (final song in songs) {
+    if (local.isNotEmpty) library.likeLocalSongs(local);
+    for (final song in online) {
       if (!library.isLiked(song)) await library.toggleLike(song);
     }
     if (context.mounted) showToast(context, l.liked, kind: ToastKind.liked);
@@ -114,14 +154,16 @@ Future<bool> likeSongs(BuildContext context, List<Song> songs) async {
   }
 }
 
-/// 逐首取消红心，跳过本来就没喜欢的；全部完成返回 true。
+/// 逐首取消红心（含本地歌曲），跳过本来就没喜欢的；全部完成返回 true。
 Future<bool> unlikeSongs(BuildContext context, List<Song> songs) async {
-  songs = onlineSongs(context, songs);
-  if (songs.isEmpty || !_requireLogin(context)) return false;
+  if (songs.isEmpty) return false;
+  final local = songs.where(isLocalSong).toList();
+  final online = songs.where((s) => !isLocalSong(s)).toList();
+  if (online.isNotEmpty && !_requireLogin(context)) return false;
   final l = AppLocalizations.of(context);
   final library = context.read<LibraryController>();
   try {
-    for (final song in songs) {
+    for (final song in [...local, ...online]) {
       if (library.isLiked(song)) await library.toggleLike(song);
     }
     if (context.mounted) showToast(context, l.unliked);
